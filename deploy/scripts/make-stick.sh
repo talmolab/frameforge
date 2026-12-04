@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # make-stick.sh — build the frameforge install stick on a Mac.
 #
-#   sudo ./deploy/scripts/make-stick.sh ~/Downloads/ubuntu-24.04.1-live-server-amd64.iso /dev/disk4
+#   sudo ./deploy/scripts/make-stick.sh ~/Downloads/ubuntu-26.04.1-live-server-amd64.iso /dev/disk4
 #
 # Writes the stock Ubuntu Server ISO to the stick, then adds a small CIDATA partition
 # holding deploy/autoinstall/{user-data,meta-data}. The installer finds that label on

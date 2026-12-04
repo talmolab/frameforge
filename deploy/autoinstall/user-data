@@ -1,5 +1,5 @@
 #cloud-config
-# Ubuntu Server 24.04 autoinstall for a frameforge box. Read from a CIDATA partition
+# Ubuntu Server 26.04 autoinstall for a frameforge box. Read from a CIDATA partition
 # on the install stick (deploy/scripts/make-stick.sh). Whole NVMe, one yes/no prompt,
 # powers off when done. First console boot auto-logs in, builds the venv, runs setup.
 #
