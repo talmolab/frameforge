@@ -1,6 +1,6 @@
 # MS-01 setup
 
-_Last updated: 2026-07-29_
+_Last updated: 2026-12-04_
 
 Two scripts handle the install. Both idempotent — safe to re-run.
 
@@ -65,14 +65,29 @@ Browser (lab LAN):
 
 ## Install stick
 
-One stick installs any box. Build it once on a Mac (`brew install gptfdisk` first):
+One stick installs any box. Use the Ubuntu Server 26.04.1 ISO
+(`ubuntu-26.04.1-live-server-amd64.iso` from releases.ubuntu.com, checked against its
+`SHA256SUMS`). Not 24.04: its Intel video runtime (libmfx-gen 23.2.3) leaks memory in the QSV
+live-view encoder, about 56 MB/h per camera, until the box runs out of RAM.
+
+On Linux (`sudo apt install gdisk dosfstools`), unmount the stick's auto-mounted volumes first
+(`udisksctl unmount -b /dev/sdX1`, and each other mounted partition):
 
 ```bash
-sudo ./deploy/scripts/make-stick.sh ~/Downloads/ubuntu-24.04.1-live-server-amd64.iso /dev/diskN
+sudo bash ./deploy/scripts/make-stick-linux.sh ~/Downloads/ubuntu-26.04.1-live-server-amd64.iso /dev/disk/by-id/usb-<stick>
 ```
 
-`diskutil list` shows the stick; check the size column. The script writes the stock Ubuntu
-Server ISO, then adds a `CIDATA` partition with `deploy/autoinstall/user-data`, which the
+It refuses anything that isn't a whole, removable USB disk with nothing mounted, asks you to
+type the device path, and reads the ISO and the `CIDATA` files back when it's done.
+
+On a Mac (`brew install gptfdisk` first):
+
+```bash
+sudo ./deploy/scripts/make-stick.sh ~/Downloads/ubuntu-26.04.1-live-server-amd64.iso /dev/diskN
+```
+
+`diskutil list` shows the stick; check the size column. Both scripts write the stock Ubuntu
+Server ISO, then add a `CIDATA` partition with `deploy/autoinstall/user-data`, which the
 installer picks up on its own: whole NVMe, `talmolab` user, git, uv, the frameforge checkout at
 `/usr/local/lib/frameforge`, `ff` on PATH, NVMe first in boot order, power off when done.
 
@@ -80,7 +95,8 @@ On the MS-01: plug the uplink RJ45 and the stick, cold boot, F7, pick the USB en
 partition 2, answer `yes` to the autoinstall prompt, walk away. When the box is off, pull the
 stick and power on. tty1 logs `talmolab` in, runs the installer (uv, venv, units; the stick
 itself does no network work), then `sudo ff setup`; the password question closes the
-auto-login. Rebuild the stick only when `user-data` changes; the ISO is reused as is.
+auto-login. Rebuild the stick for a new Ubuntu release or when `user-data` changes; for a
+`user-data`-only change, copying it onto the stick's `CIDATA` partition also works.
 
 ## Setup
 
