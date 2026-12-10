@@ -13,7 +13,8 @@ import numpy as np
 class CalibrationTargets:
     """Configurable pass/fail thresholds for lens calibration."""
 
-    focus_min: float = 100.0
+    focus_min: float = 50.0
+    focus_metric: str = "tenengrad"  # "tenengrad" | "esf" | "laplacian"
     p5_min: float = 5.0
     p50_min: float = 90.0
     p50_max: float = 160.0
@@ -60,12 +61,15 @@ class FrameMetrics:
     frame_height: int
     focus: float
     focus_ok: bool
-    p5: float
-    p50: float
-    p95: float
-    exposure_ok: bool
-    exposure_flags: list[str]
-    board: BoardMeasurement
+    focus_metric: str = "tenengrad"
+    edge_width_px: float | None = None
+    focus_roi: str = "center"
+    p5: float = 0.0
+    p50: float = 0.0
+    p95: float = 0.0
+    exposure_ok: bool = False
+    exposure_flags: list[str] = field(default_factory=list)
+    board: BoardMeasurement = field(default_factory=BoardMeasurement)
     fps: float = 0.0
 
     def to_dict(self) -> dict:
@@ -95,16 +99,115 @@ def build_charuco_detector(targets: CalibrationTargets) -> cv2.aruco.CharucoDete
     return cv2.aruco.CharucoDetector(board, detectorParams=params)
 
 
-def measure_charuco(
+def compute_esf_edge_width(
+    gray: np.ndarray,
+    corners: np.ndarray | None,
+    ids: np.ndarray | None,
+    cols: int,
+) -> float | None:
+    """Measure median 10%-90% edge-spread rise width (px) across ChArUco square edges."""
+    if corners is None or ids is None or len(corners) < 4:
+        return None
+    inner_cols = cols - 1
+    pts_by_id = {int(i): p.reshape(2) for i, p in zip(ids.ravel(), corners)}
+    mids: list[np.ndarray] = []
+    normals: list[np.ndarray] = []
+    for cid, p0 in pts_by_id.items():
+        _, c = divmod(cid, inner_cols)
+        for nid in (cid + 1 if c + 1 < inner_cols else -1, cid + inner_cols):
+            if nid in pts_by_id:
+                p1 = pts_by_id[nid]
+                d = p1 - p0
+                length = float(np.hypot(d[0], d[1]))
+                if length < 10.0:
+                    continue
+                mids.append(0.5 * (p0 + p1))
+                normals.append(np.array([-d[1] / length, d[0] / length], dtype=np.float32))
+    if not mids:
+        return None
+
+    mids_arr = np.asarray(mids, dtype=np.float32)
+    normals_arr = np.asarray(normals, dtype=np.float32)
+    step = 0.25
+    t_vals = np.linspace(-8.0, 8.0, 65, dtype=np.float32)
+    coords = mids_arr[:, None, :] + normals_arr[:, None, :] * t_vals[None, :, None]
+    samples = cv2.remap(
+        gray.astype(np.float32),
+        coords[:, :, 0],
+        coords[:, :, 1],
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+    widths: list[float] = []
+    for prof in samples:
+        left = float(np.mean(prof[:6]))
+        right = float(np.mean(prof[-6:]))
+        diff = right - left
+        if abs(diff) < 15.0:
+            continue
+        if diff < 0:
+            prof = prof[::-1]
+            left, right = right, left
+            diff = -diff
+        u = (prof - left) / diff
+        i10 = np.where(u >= 0.10)[0]
+        i90 = np.where(u >= 0.90)[0]
+        if len(i10) == 0 or len(i90) == 0:
+            continue
+        idx10, idx90 = int(i10[0]), int(i90[0])
+        if idx10 == 0 or idx90 == 0 or idx90 < idx10:
+            continue
+        t10 = t_vals[idx10 - 1] + (0.10 - u[idx10 - 1]) / max(1e-6, u[idx10] - u[idx10 - 1]) * step
+        t90 = t_vals[idx90 - 1] + (0.90 - u[idx90 - 1]) / max(1e-6, u[idx90] - u[idx90 - 1]) * step
+        w = float(t90 - t10)
+        if 0.15 <= w <= 15.0:
+            widths.append(w)
+    if len(widths) < 3:
+        return None
+    return round(float(np.median(widths)), 2)
+
+
+def compute_norm_tenengrad(gray: np.ndarray, bbox: list[float] | None) -> tuple[float, str]:
+    """Contrast-normalized Sobel gradient sharpness (0-100) on board ROI or center crop.
+
+    Dividing Sobel gradient magnitude by the local dynamic range (p95 - p5) makes focus
+    invariant to iris/brightness changes, and taking the 98.5th percentile avoids
+    dilution as the board changes size with zoom.
+    """
+    h, w = gray.shape[:2]
+    if bbox is not None:
+        x, y, bw, bh = bbox
+        x0 = max(0, int(x) - 8)
+        y0 = max(0, int(y) - 8)
+        x1 = min(w, int(x + bw) + 8)
+        y1 = min(h, int(y + bh) + 8)
+        roi = gray[y0:y1, x0:x1]
+        source = "board"
+    else:
+        roi = gray[h // 5: 4 * h // 5, w // 5: 4 * w // 5]
+        source = "center"
+    if roi.size < 64:
+        roi = gray
+        source = "center"
+    p5, p95 = np.percentile(roi, [5, 95])
+    contrast = max(float(p95 - p5), 20.0)
+    gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.hypot(gx, gy) / (4.0 * contrast)
+    return float(np.percentile(mag, 98.5) * 100.0), source
+
+
+def _measure_charuco_raw(
     detector: cv2.aruco.CharucoDetector,
     gray: np.ndarray,
     targets: CalibrationTargets,
-) -> BoardMeasurement:
-    """Detect the ChArUco board and evaluate apparent size against zoom targets."""
+) -> tuple[BoardMeasurement, np.ndarray | None, np.ndarray | None]:
+    """Detect the ChArUco board and return measurement plus raw corners/ids."""
     height, width = gray.shape[:2]
-    charuco_corners, _, _, _ = detector.detectBoard(gray)
+    charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
     if charuco_corners is None or len(charuco_corners) == 0:
-        return BoardMeasurement(detected=False, corners=0, zoom_status="not_found")
+        return BoardMeasurement(detected=False, corners=0, zoom_status="not_found"), None, None
 
     pts = charuco_corners.reshape(-1, 2)
     num_corners = int(len(pts))
@@ -132,7 +235,7 @@ def measure_charuco(
     else:
         zoom_status = "ok"
 
-    return BoardMeasurement(
+    board = BoardMeasurement(
         detected=True,
         corners=num_corners,
         corners_ok=num_corners >= targets.charuco_target_corners,
@@ -145,6 +248,17 @@ def measure_charuco(
         zoom_status=zoom_status,
         corner_points=[[round(float(p[0]), 1), round(float(p[1]), 1)] for p in pts],
     )
+    return board, charuco_corners, charuco_ids
+
+
+def measure_charuco(
+    detector: cv2.aruco.CharucoDetector,
+    gray: np.ndarray,
+    targets: CalibrationTargets,
+) -> BoardMeasurement:
+    """Detect the ChArUco board and evaluate apparent size against zoom targets."""
+    board, _, _ = _measure_charuco_raw(detector, gray, targets)
+    return board
 
 
 class CalibrationAnalyzer:
@@ -154,6 +268,7 @@ class CalibrationAnalyzer:
         self.targets = targets or CalibrationTargets()
         self._detector = build_charuco_detector(self.targets)
         self._last_board = BoardMeasurement()
+        self._last_edge_width_px: float | None = None
         self._last_ts: float | None = None
         self._fps_ema: float = 0.0
 
@@ -178,7 +293,30 @@ class CalibrationAnalyzer:
             self._fps_ema = inst_fps if self._fps_ema == 0.0 else 0.8 * self._fps_ema + 0.2 * inst_fps
         self._last_ts = now
 
-        focus = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        if detect_board:
+            board, corners, ids = _measure_charuco_raw(self._detector, gray, self.targets)
+            self._last_board = board
+            self._last_edge_width_px = compute_esf_edge_width(
+                gray, corners, ids, self.targets.charuco_cols
+            )
+
+        board_bbox = self._last_board.bbox if self._last_board.detected else None
+        metric_mode = self.targets.focus_metric
+        if metric_mode == "laplacian":
+            focus = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            focus_roi = "full"
+        elif metric_mode == "esf":
+            # Higher = sharper: 100 / edge_width_px (2.0 px -> 50, 2.5 px -> 40, 1.0 px -> 100)
+            if self._last_edge_width_px is not None and self._last_edge_width_px > 0:
+                focus = 100.0 / max(self._last_edge_width_px, 0.5)
+                focus_roi = "board"
+            else:
+                focus = 0.0
+                focus_roi = "no board"
+        else:
+            focus, focus_roi = compute_norm_tenengrad(gray, board_bbox)
+            metric_mode = "tenengrad"
+
         prc5, prc50, prc95 = [float(x) for x in np.percentile(gray, [5, 50, 95])]
 
         exp_flags: list[str] = []
@@ -189,15 +327,15 @@ class CalibrationAnalyzer:
         if not (self.targets.p50_min <= prc50 <= self.targets.p50_max):
             exp_flags.append("mid")
 
-        if detect_board:
-            self._last_board = measure_charuco(self._detector, gray, self.targets)
-
         return FrameMetrics(
             ts=round(now, 3),
             frame_width=width,
             frame_height=height,
             focus=round(focus, 2),
             focus_ok=focus >= self.targets.focus_min,
+            focus_metric=metric_mode,
+            edge_width_px=self._last_edge_width_px,
+            focus_roi=focus_roi,
             p5=round(prc5, 1),
             p50=round(prc50, 1),
             p95=round(prc95, 1),

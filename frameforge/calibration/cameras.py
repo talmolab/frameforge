@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import threading
 import time
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -112,8 +114,30 @@ class MockCameraSource:
         self._zoom_override: float | None = None
         self._gain_override: float | None = None
         self._board_img = self._render_charuco_board()
+        self._base_image = self._load_mock_image(cage_index)
+        if self._base_image is not None:
+            self.height, self.width = self._base_image.shape[:2]
         self._frame_id = 0
         self._open = False
+
+    @staticmethod
+    def _load_mock_image(cage_index: int) -> np.ndarray | None:
+        mock_dir = os.environ.get("FF_MOCK_IMAGES_DIR", "").strip()
+        if not mock_dir:
+            return None
+        path = Path(mock_dir)
+        if path.is_file():
+            img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+            return img
+        if not path.is_dir():
+            return None
+        files = sorted(
+            p for p in path.iterdir()
+            if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+        )
+        if not files:
+            return None
+        return cv2.imread(str(files[cage_index % len(files)]), cv2.IMREAD_GRAYSCALE)
 
     def _render_charuco_board(self) -> np.ndarray:
         aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000)
@@ -192,53 +216,72 @@ class MockCameraSource:
             blur, zoom, gain = self._effective_optics()
 
         self._frame_id += 1
-        canvas = np.full((self.height, self.width), 38, dtype=np.uint8)
+        if self._base_image is not None:
+            h, w = self._base_image.shape[:2]
+            if abs(zoom - 1.0) > 1e-3:
+                cx, cy = w / 2.0, h / 2.0
+                mat = np.array(
+                    [[zoom, 0.0, cx * (1.0 - zoom)], [0.0, zoom, cy * (1.0 - zoom)]],
+                    dtype=np.float32,
+                )
+                canvas = cv2.warpAffine(
+                    self._base_image,
+                    mat,
+                    (w, h),
+                    flags=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=18,
+                )
+            else:
+                canvas = self._base_image.copy()
+        else:
+            canvas = np.full((self.height, self.width), 38, dtype=np.uint8)
 
-        # Draw overhead cage floor rectangle scaled by zoom
-        cage_w = int(self.width * 0.72 * zoom)
-        cage_h = int(self.height * 0.72 * zoom)
-        x0 = (self.width - cage_w) // 2
-        y0 = (self.height - cage_h) // 2
-        x1 = min(self.width - 1, x0 + cage_w)
-        y1 = min(self.height - 1, y0 + cage_h)
-        cv2.rectangle(canvas, (max(0, x0), max(0, y0)), (x1, y1), 124, -1)
-        cv2.rectangle(canvas, (max(0, x0), max(0, y0)), (x1, y1), 165, 3)
+            # Draw overhead cage floor rectangle scaled by zoom
+            cage_w = int(self.width * 0.72 * zoom)
+            cage_h = int(self.height * 0.72 * zoom)
+            x0 = (self.width - cage_w) // 2
+            y0 = (self.height - cage_h) // 2
+            x1 = min(self.width - 1, x0 + cage_w)
+            y1 = min(self.height - 1, y0 + cage_h)
+            cv2.rectangle(canvas, (max(0, x0), max(0, y0)), (x1, y1), 124, -1)
+            cv2.rectangle(canvas, (max(0, x0), max(0, y0)), (x1, y1), 165, 3)
 
-        # Subtle cage number label on floor so operator can visually match 1..6
-        cv2.putText(
-            canvas,
-            f"CAGE {self.cage_index + 1}",
-            (max(12, x0 + 18), max(36, y0 + 36)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.9,
-            68,
-            2,
-            cv2.LINE_AA,
-        )
+            # Subtle cage number label on floor so operator can visually match 1..6
+            cv2.putText(
+                canvas,
+                f"CAGE {self.cage_index + 1}",
+                (max(12, x0 + 18), max(36, y0 + 36)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.9,
+                68,
+                2,
+                cv2.LINE_AA,
+            )
 
-        # Paste ChArUco board centered on cage floor, scaled by zoom.
-        # Inner ChArUco corners span (10/12) of the outer board width plus margin,
-        # so an outer board at ~52% of frame width yields ~42% inner-corner span at zoom=1.0.
-        board_w = max(80, int(self.width * 0.52 * zoom))
-        board_h = max(40, int(board_w * (self._board_img.shape[0] / self._board_img.shape[1])))
-        resized = cv2.resize(self._board_img, (board_w, board_h), interpolation=cv2.INTER_AREA)
+            # Paste ChArUco board centered on cage floor, scaled by zoom.
+            # Inner ChArUco corners span (10/12) of the outer board width plus margin,
+            # so an outer board at ~52% of frame width yields ~42% inner-corner span at zoom=1.0.
+            board_w = max(80, int(self.width * 0.52 * zoom))
+            board_h = max(40, int(board_w * (self._board_img.shape[0] / self._board_img.shape[1])))
+            resized = cv2.resize(self._board_img, (board_w, board_h), interpolation=cv2.INTER_AREA)
 
-        bx0 = (self.width - board_w) // 2 + (self.cage_index - 2) * 4
-        by0 = (self.height - board_h) // 2 + (self.cage_index % 2) * 6
-        sx0 = max(0, -bx0)
-        sy0 = max(0, -by0)
-        dx0 = max(0, bx0)
-        dy0 = max(0, by0)
-        copy_w = min(board_w - sx0, self.width - dx0)
-        copy_h = min(board_h - sy0, self.height - dy0)
-        if copy_w > 0 and copy_h > 0:
-            canvas[dy0:dy0 + copy_h, dx0:dx0 + copy_w] = resized[sy0:sy0 + copy_h, sx0:sx0 + copy_w]
+            bx0 = (self.width - board_w) // 2 + (self.cage_index - 2) * 4
+            by0 = (self.height - board_h) // 2 + (self.cage_index % 2) * 6
+            sx0 = max(0, -bx0)
+            sy0 = max(0, -by0)
+            dx0 = max(0, bx0)
+            dy0 = max(0, by0)
+            copy_w = min(board_w - sx0, self.width - dx0)
+            copy_h = min(board_h - sy0, self.height - dy0)
+            if copy_w > 0 and copy_h > 0:
+                canvas[dy0:dy0 + copy_h, dx0:dx0 + copy_w] = resized[sy0:sy0 + copy_h, sx0:sx0 + copy_w]
 
-        # Subtle live pulse dot in corner of cage so feed is visibly alive
-        phase = (math.sin(time.monotonic() * 3.0 + self.cage_index) + 1.0) * 0.5
-        dot_x = min(self.width - 20, max(20, x1 - 24))
-        dot_y = min(self.height - 20, max(20, y0 + 24))
-        cv2.circle(canvas, (dot_x, dot_y), 6, int(150 + 80 * phase), -1)
+            # Subtle live pulse dot in corner of cage so feed is visibly alive
+            phase = (math.sin(time.monotonic() * 3.0 + self.cage_index) + 1.0) * 0.5
+            dot_x = min(self.width - 20, max(20, x1 - 24))
+            dot_y = min(self.height - 20, max(20, y0 + 24))
+            cv2.circle(canvas, (dot_x, dot_y), 6, int(150 + 80 * phase), -1)
 
         # Apply simulated focus blur
         if blur > 0.15:

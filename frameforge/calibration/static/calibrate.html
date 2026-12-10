@@ -76,18 +76,37 @@
         <!-- 2. Focus -->
         <section class="panel" id="panel-focus">
           <div class="panel-head">
-            <span class="panel-title">2. Focus (Laplacian Variance)</span>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <button id="btn-audio" type="button" style="padding:2px 8px;font-size:0.72rem;" title="Warm C4 chime cue (solid tone ≥ 500)">Audio: Off</button>
+            <span class="panel-title">2. Focus</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+              <select id="focus-metric-select" aria-label="Focus metric" style="padding:2px 6px;font-size:0.72rem;background:var(--color-bg-surface);color:var(--color-text);border:1px solid var(--color-border);border-radius:6px;">
+                <option value="tenengrad">Tenengrad (Board)</option>
+                <option value="esf">ESF Edge (px)</option>
+                <option value="laplacian">Laplacian (Full)</option>
+              </select>
+              <select id="audio-mode-select" aria-label="Audio cue target" style="padding:2px 6px;font-size:0.72rem;background:var(--color-bg-surface);color:var(--color-text);border:1px solid var(--color-border);border-radius:6px;">
+                <option value="focus-peak">Cue: Focus Peak</option>
+                <option value="focus-fixed">Cue: Focus Target</option>
+                <option value="zoom">Cue: Zoom Target</option>
+                <option value="iris">Cue: Iris (p50)</option>
+              </select>
+              <button id="btn-audio" type="button" style="padding:2px 8px;font-size:0.72rem;" title="Warm C4 chime cue for hands-free tuning">Audio: Off</button>
               <button id="btn-reset-peak" type="button" style="padding:2px 8px;font-size:0.72rem;">Reset peak</button>
               <span class="badge badge-neutral" id="focus-badge">--</span>
             </div>
           </div>
           <div class="metric-row">
             <div class="metric-big" id="focus-val">--</div>
-            <div class="metric-sub">Peak: <strong id="focus-peak" style="color:var(--color-text)">--</strong></div>
+            <div class="metric-sub" style="text-align:right;">
+              <div>Peak: <strong id="focus-peak" style="color:var(--color-text)">--</strong> <span id="focus-pct"></span></div>
+              <div>Edge: <strong id="focus-esf" style="color:var(--color-text)">--</strong> · ROI: <span id="focus-roi">--</span></div>
+            </div>
           </div>
           <canvas id="focus-chart" class="chart-box" width="520" height="112"></canvas>
+          <div class="control-row" style="margin-top:10px;">
+            <label for="focus-min-slider">Focus target</label>
+            <input id="focus-min-slider" type="range" min="15" max="95" step="1" value="50">
+            <span class="val" id="focus-min-val">50</span>
+          </div>
         </section>
 
         <!-- 3. Illumination / Iris -->
@@ -113,60 +132,67 @@
           <canvas id="exp-chart" class="chart-box" width="520" height="112"></canvas>
         </section>
 
-        <!-- Simulated C-Mount Lens Knobs (only shown in --mock mode) -->
-        <section class="panel" id="mock-panel" style="display:none;">
-          <div class="panel-head">
-            <span class="panel-title">Simulated C-Mount Lens Rings</span>
-            <span class="badge badge-info">MOCK</span>
-          </div>
-          <div class="knob-grid">
-            <div class="knob-cell" data-knob="zoom">
-              <span class="knob-label">1. Zoom</span>
-              <svg class="knob-dial" viewBox="0 0 80 80" aria-label="Zoom ring">
-                <circle class="knob-ring" cx="40" cy="40" r="32" fill="#19191b" stroke="rgba(237,237,237,0.14)" stroke-width="2"/>
-                <circle cx="40" cy="40" r="24" fill="#232325" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
-                <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(237,237,237,0.16)" stroke-width="2" stroke-dasharray="2 5.3"/>
-                <g data-role="rotor" transform="rotate(0 40 40)">
-                  <line x1="40" y1="16" x2="40" y2="27" stroke="#ededed" stroke-width="2.6" stroke-linecap="round"/>
-                </g>
-              </svg>
-              <span class="knob-readout" data-role="readout">7.5 mm</span>
-              <div class="knob-ends"><span>4mm</span><span>12mm</span></div>
-            </div>
-
-            <div class="knob-cell" data-knob="focus">
-              <span class="knob-label">2. Focus</span>
-              <svg class="knob-dial" viewBox="0 0 80 80" aria-label="Focus ring">
-                <circle class="knob-ring" cx="40" cy="40" r="32" fill="#19191b" stroke="rgba(237,237,237,0.14)" stroke-width="2"/>
-                <circle cx="40" cy="40" r="24" fill="#232325" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
-                <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(237,237,237,0.16)" stroke-width="2" stroke-dasharray="2 5.3"/>
-                <g data-role="rotor" transform="rotate(0 40 40)">
-                  <line x1="40" y1="16" x2="40" y2="27" stroke="#ededed" stroke-width="2.6" stroke-linecap="round"/>
-                </g>
-              </svg>
-              <span class="knob-readout" data-role="readout">0.50 m</span>
-              <div class="knob-ends"><span>Near</span><span>∞</span></div>
-            </div>
-
-            <div class="knob-cell" data-knob="iris">
-              <span class="knob-label">3. Iris</span>
-              <svg class="knob-dial" viewBox="0 0 80 80" aria-label="Iris ring">
-                <circle class="knob-ring" cx="40" cy="40" r="32" fill="#19191b" stroke="rgba(237,237,237,0.14)" stroke-width="2"/>
-                <circle cx="40" cy="40" r="24" fill="#232325" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
-                <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(237,237,237,0.16)" stroke-width="2" stroke-dasharray="2 5.3"/>
-                <g data-role="rotor" transform="rotate(0 40 40)">
-                  <line x1="40" y1="16" x2="40" y2="27" stroke="#ededed" stroke-width="2.6" stroke-linecap="round"/>
-                </g>
-              </svg>
-              <span class="knob-readout" data-role="readout">f/4.0</span>
-              <div class="knob-ends"><span>f/1.4</span><span>f/16</span></div>
-            </div>
-          </div>
-          <div class="knob-hint">Order: Zoom → Focus (open iris for sharper peak) → Iris · Drag or scroll to turn</div>
-        </section>
       </div>
     </div>
   </main>
+
+  <!-- Floating Simulated C-Mount Lens Knobs (only shown in --mock mode) -->
+  <aside class="mock-dock" id="mock-panel" style="display:none;" aria-label="Simulated C-Mount Lens Rings">
+    <div class="mock-dock-head" id="mock-dock-handle" title="Drag to move">
+      <div class="mock-dock-title-wrap">
+        <span class="mock-dock-grip" aria-hidden="true">⋮⋮</span>
+        <span class="panel-title">Lens Rings</span>
+        <span class="badge badge-info">MOCK</span>
+      </div>
+      <button id="btn-mock-toggle" type="button" class="mock-dock-toggle" aria-label="Collapse lens rings" title="Collapse / expand">−</button>
+    </div>
+    <div class="mock-dock-body">
+      <div class="knob-grid">
+        <div class="knob-cell" data-knob="zoom">
+          <span class="knob-label">1. Zoom</span>
+          <svg class="knob-dial" viewBox="0 0 80 80" aria-label="Zoom ring">
+            <circle class="knob-ring" cx="40" cy="40" r="32" fill="#19191b" stroke="rgba(237,237,237,0.14)" stroke-width="2"/>
+            <circle cx="40" cy="40" r="24" fill="#232325" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
+            <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(237,237,237,0.16)" stroke-width="2" stroke-dasharray="2 5.3"/>
+            <g data-role="rotor" transform="rotate(0 40 40)">
+              <line x1="40" y1="16" x2="40" y2="27" stroke="#ededed" stroke-width="2.6" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <span class="knob-readout" data-role="readout">7.5 mm</span>
+          <div class="knob-ends"><span>4mm</span><span>12mm</span></div>
+        </div>
+
+        <div class="knob-cell" data-knob="focus">
+          <span class="knob-label">2. Focus</span>
+          <svg class="knob-dial" viewBox="0 0 80 80" aria-label="Focus ring">
+            <circle class="knob-ring" cx="40" cy="40" r="32" fill="#19191b" stroke="rgba(237,237,237,0.14)" stroke-width="2"/>
+            <circle cx="40" cy="40" r="24" fill="#232325" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
+            <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(237,237,237,0.16)" stroke-width="2" stroke-dasharray="2 5.3"/>
+            <g data-role="rotor" transform="rotate(0 40 40)">
+              <line x1="40" y1="16" x2="40" y2="27" stroke="#ededed" stroke-width="2.6" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <span class="knob-readout" data-role="readout">0.50 m</span>
+          <div class="knob-ends"><span>Near</span><span>∞</span></div>
+        </div>
+
+        <div class="knob-cell" data-knob="iris">
+          <span class="knob-label">3. Iris</span>
+          <svg class="knob-dial" viewBox="0 0 80 80" aria-label="Iris ring">
+            <circle class="knob-ring" cx="40" cy="40" r="32" fill="#19191b" stroke="rgba(237,237,237,0.14)" stroke-width="2"/>
+            <circle cx="40" cy="40" r="24" fill="#232325" stroke="rgba(237,237,237,0.08)" stroke-width="1"/>
+            <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(237,237,237,0.16)" stroke-width="2" stroke-dasharray="2 5.3"/>
+            <g data-role="rotor" transform="rotate(0 40 40)">
+              <line x1="40" y1="16" x2="40" y2="27" stroke="#ededed" stroke-width="2.6" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <span class="knob-readout" data-role="readout">f/4.0</span>
+          <div class="knob-ends"><span>f/1.4</span><span>f/16</span></div>
+        </div>
+      </div>
+      <div class="knob-hint">Zoom → Focus → Iris · Drag knob to turn · Drag header to move</div>
+    </div>
+  </aside>
 
   <div class="toast" id="toast"></div>
 
@@ -184,7 +210,7 @@
 
     let cameras = [];
     let targets = {
-      focus_min: 100, p5_min: 5, p50_min: 90, p50_max: 160, p95_max: 250,
+      focus_min: 50, focus_metric: 'tenengrad', p5_min: 5, p50_min: 90, p50_max: 160, p95_max: 250,
       charuco_target_corners: 55, target_width_frac: 0.42, target_width_tol_frac: 0.04,
     };
     let isMock = false;
@@ -390,11 +416,19 @@
       document.getElementById('hud-fps').textContent = `${m.fps.toFixed(1)} fps`;
       document.getElementById('bar-res').textContent = `${m.frame_width}×${m.frame_height}`;
 
-      // Focus
-      document.getElementById('focus-val').textContent = m.focus.toFixed(1);
+      // Focus (Board-ROI normalized Tenengrad / ESF Edge Width / Laplacian)
+      const isEsf = (m.focus_metric || targets.focus_metric) === 'esf';
+      document.getElementById('focus-val').textContent = isEsf
+        ? (m.edge_width_px != null ? `${m.edge_width_px.toFixed(2)} px` : '--')
+        : m.focus.toFixed(1);
       document.getElementById('focus-peak').textContent = focusPeak.toFixed(1);
+      const peakPct = focusPeak > 1 ? Math.round((m.focus / focusPeak) * 100) : 0;
+      document.getElementById('focus-pct').textContent = focusPeak > 1 ? `(${peakPct}%)` : '';
+      document.getElementById('focus-esf').textContent = m.edge_width_px != null ? `${m.edge_width_px.toFixed(2)} px` : '--';
+      document.getElementById('focus-roi').textContent = m.focus_roi || 'center';
       const fBadge = document.getElementById('focus-badge');
-      fBadge.textContent = m.focus_ok ? `OK ≥${targets.focus_min}` : `LOW <${targets.focus_min}`;
+      const threshLbl = isEsf ? `≤${(100 / Math.max(1, targets.focus_min)).toFixed(1)}px` : `≥${Math.round(targets.focus_min)}`;
+      fBadge.textContent = m.focus_ok ? `OK ${threshLbl}` : `LOW (${threshLbl})`;
       fBadge.className = `badge ${m.focus_ok ? 'badge-success' : 'badge-warning'}`;
       document.getElementById('panel-focus').classList.toggle('status-ok', m.focus_ok);
 
@@ -453,22 +487,21 @@
       drawHud(m);
       drawFocusChart();
       drawExposureChart();
-      updateParkingAudio(m.focus);
+      updateParkingAudio(m);
     }
 
-    // Warm BMW-style PDC / C4 musical chime cue for hands-free focus tuning (solid tone >= 500)
-    const AUDIO_SOLID_THRESHOLD = 500;
-    const AUDIO_MIN_FOCUS = 40;
+    // Warm BMW-style PDC / C4 musical chime cue for hands-free tuning across Focus / Zoom / Iris
     const C4_HZ = 261.63;
     const E4_HZ = 329.63;
     const G4_HZ = 392.00;
     let audioEnabled = false;
+    let audioMode = 'focus-peak'; // 'focus-peak' | 'focus-fixed' | 'zoom' | 'iris'
     let audioCtx = null;
     let solidOsc1 = null;
     let solidOsc2 = null;
     let solidGain = null;
     let nextBeepAt = 0;
-    let latestFocusForAudio = 0;
+    let latestMetricsForAudio = null;
     let audioLoopId = null;
 
     function stopSolidTone() {
@@ -498,7 +531,7 @@
       filter.frequency.setValueAtTime(720, now);
 
       env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(0.11, now + 0.014);
+      env.gain.linearRampToValueAtTime(0.22, now + 0.014);
       env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
       osc1.connect(filter);
@@ -513,22 +546,54 @@
       osc2.stop(now + durationSec + 0.02);
     }
 
+    function computeAudioProximity(m) {
+      if (!m) return { active: false, locked: false, t: 0 };
+      if (audioMode === 'zoom') {
+        const b = m.board;
+        if (!b || !b.detected || b.width_frac == null) return { active: false, locked: false, t: 0 };
+        if (b.zoom_status === 'ok') return { active: true, locked: true, t: 1 };
+        const err = Math.abs(b.width_frac - targets.target_width_frac);
+        const t = Math.max(0, Math.min(1, 1 - (err - targets.target_width_tol_frac) / 0.28));
+        return { active: true, locked: false, t };
+      }
+      if (audioMode === 'iris') {
+        if (m.exposure_ok) return { active: true, locked: true, t: 1 };
+        const mid = 0.5 * (targets.p50_min + targets.p50_max);
+        const halfBand = 0.5 * (targets.p50_max - targets.p50_min);
+        const err = Math.max(0, Math.abs(m.p50 - mid) - halfBand);
+        const t = Math.max(0, Math.min(1, 1 - err / 90));
+        return { active: true, locked: false, t };
+      }
+      // Focus modes: 'focus-peak' or 'focus-fixed'
+      const focus = m.focus || 0;
+      const minFloor = targets.focus_min * 0.25;
+      const solidThreshold = audioMode === 'focus-peak'
+        ? Math.max(targets.focus_min, focusPeak * 0.96)
+        : targets.focus_min;
+      if (focus >= solidThreshold && focus >= targets.focus_min) {
+        return { active: true, locked: true, t: 1 };
+      }
+      if (focus < minFloor) return { active: false, locked: false, t: 0 };
+      const span = Math.max(5, solidThreshold - minFloor);
+      const t = Math.max(0, Math.min(1, (focus - minFloor) / span));
+      return { active: true, locked: false, t };
+    }
+
     function audioTick() {
       if (!audioEnabled || !audioCtx) return;
-      const focus = latestFocusForAudio;
       const nowMs = performance.now();
+      const prox = computeAudioProximity(latestMetricsForAudio);
 
-      if (focus >= AUDIO_SOLID_THRESHOLD) {
+      if (prox.locked) {
         // Warm, calm steady C4 + G4 fifth hum (locked in)
-        solidGain.gain.setTargetAtTime(0.065, audioCtx.currentTime, 0.04);
+        solidGain.gain.setTargetAtTime(0.12, audioCtx.currentTime, 0.04);
         nextBeepAt = nowMs + 140;
       } else {
         stopSolidTone();
-        if (focus >= AUDIO_MIN_FOCUS && nowMs >= nextBeepAt) {
-          const t = Math.max(0, Math.min(1, (focus - AUDIO_MIN_FOCUS) / (AUDIO_SOLID_THRESHOLD - AUDIO_MIN_FOCUS)));
+        if (prox.active && nowMs >= nextBeepAt) {
           // Snappy parking-sensor acceleration right up to the constant tone (560ms -> 55ms)
-          const intervalMs = 560 * Math.pow(1 - t * 0.90, 1.35) + 55;
-          const freqHz = t < 0.45 ? C4_HZ : (t < 0.8 ? E4_HZ : G4_HZ);
+          const intervalMs = 560 * Math.pow(1 - prox.t * 0.90, 1.35) + 55;
+          const freqHz = prox.t < 0.45 ? C4_HZ : (prox.t < 0.8 ? E4_HZ : G4_HZ);
           const chimeDur = Math.max(0.042, Math.min(0.12, (intervalMs / 1000) * 0.72));
           playWarmChime(freqHz, chimeDur);
           nextBeepAt = nowMs + intervalMs;
@@ -537,14 +602,14 @@
       audioLoopId = requestAnimationFrame(audioTick);
     }
 
-    function updateParkingAudio(focus) {
-      latestFocusForAudio = focus;
+    function updateParkingAudio(m) {
+      latestMetricsForAudio = m;
     }
 
     function setAudioEnabled(on) {
       audioEnabled = on;
       const btn = document.getElementById('btn-audio');
-      btn.textContent = on ? 'Audio: On (≥500)' : 'Audio: Off';
+      btn.textContent = on ? 'Audio: On' : 'Audio: Off';
       btn.className = on ? 'btn-success' : '';
 
       if (on) {
@@ -575,9 +640,16 @@
           solidOsc1.start();
           solidOsc2.start();
         }
-        if (audioCtx.state === 'suspended') audioCtx.resume();
-        nextBeepAt = 0;
-        if (!audioLoopId) audioLoopId = requestAnimationFrame(audioTick);
+        const startLoop = () => {
+          playWarmChime(C4_HZ, 0.12);
+          nextBeepAt = performance.now() + 260;
+          if (!audioLoopId) audioLoopId = requestAnimationFrame(audioTick);
+        };
+        if (audioCtx.state !== 'running') {
+          audioCtx.resume().then(startLoop).catch(startLoop);
+        } else {
+          startLoop();
+        }
       } else {
         stopSolidTone();
         if (audioLoopId) {
@@ -715,7 +787,107 @@
         }, { passive: false });
       }
     }
+    function bindMockDock() {
+      const dock = document.getElementById('mock-panel');
+      const handle = document.getElementById('mock-dock-handle');
+      const toggleBtn = document.getElementById('btn-mock-toggle');
+
+      toggleBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const collapsed = dock.classList.toggle('collapsed');
+        toggleBtn.textContent = collapsed ? '+' : '−';
+        toggleBtn.setAttribute('aria-label', collapsed ? 'Expand lens rings' : 'Collapse lens rings');
+      });
+
+      handle.addEventListener('pointerdown', (ev) => {
+        if (ev.target.closest('button')) return;
+        ev.preventDefault();
+        handle.setPointerCapture(ev.pointerId);
+        const rect = dock.getBoundingClientRect();
+        const offsetX = ev.clientX - rect.left;
+        const offsetY = ev.clientY - rect.top;
+        dock.style.left = `${rect.left}px`;
+        dock.style.top = `${rect.top}px`;
+        dock.style.right = 'auto';
+        dock.style.bottom = 'auto';
+        dock.classList.add('dragging-dock');
+
+        const onMove = (m) => {
+          const maxLeft = Math.max(8, window.innerWidth - dock.offsetWidth - 8);
+          const maxTop = Math.max(8, window.innerHeight - dock.offsetHeight - 8);
+          const nextLeft = Math.max(8, Math.min(maxLeft, m.clientX - offsetX));
+          const nextTop = Math.max(8, Math.min(maxTop, m.clientY - offsetY));
+          dock.style.left = `${nextLeft}px`;
+          dock.style.top = `${nextTop}px`;
+        };
+        const onUp = () => {
+          dock.classList.remove('dragging-dock');
+          handle.removeEventListener('pointermove', onMove);
+          handle.removeEventListener('pointerup', onUp);
+          handle.removeEventListener('pointercancel', onUp);
+        };
+        handle.addEventListener('pointermove', onMove);
+        handle.addEventListener('pointerup', onUp);
+        handle.addEventListener('pointercancel', onUp);
+      });
+    }
     bindKnobs();
+    bindMockDock();
+
+    const METRIC_SLIDER_CFG = {
+      tenengrad: { min: 15, max: 95, step: 1, defaultVal: 50 },
+      esf: { min: 20, max: 100, step: 1, defaultVal: 35 },
+      laplacian: { min: 20, max: 600, step: 10, defaultVal: 100 },
+    };
+
+    function syncFocusControls() {
+      const mode = targets.focus_metric || 'tenengrad';
+      const cfg = METRIC_SLIDER_CFG[mode] || METRIC_SLIDER_CFG.tenengrad;
+      const sel = document.getElementById('focus-metric-select');
+      sel.value = mode;
+      const slider = document.getElementById('focus-min-slider');
+      slider.min = cfg.min;
+      slider.max = cfg.max;
+      slider.step = cfg.step;
+      slider.value = Math.max(cfg.min, Math.min(cfg.max, Math.round(targets.focus_min)));
+      const valEl = document.getElementById('focus-min-val');
+      valEl.textContent = mode === 'esf'
+        ? `${(100 / Math.max(1, Number(slider.value))).toFixed(1)}px`
+        : `${slider.value}`;
+    }
+
+    document.getElementById('focus-metric-select').addEventListener('change', async (ev) => {
+      const mode = ev.target.value;
+      const cfg = METRIC_SLIDER_CFG[mode] || METRIC_SLIDER_CFG.tenengrad;
+      targets.focus_metric = mode;
+      targets.focus_min = cfg.defaultVal;
+      history = [];
+      focusPeak = 0;
+      document.getElementById('focus-peak').textContent = '--';
+      syncFocusControls();
+      await fetch('/api/calibrate/targets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focus_metric: mode, focus_min: cfg.defaultVal }),
+      });
+    });
+
+    document.getElementById('focus-min-slider').addEventListener('input', async (ev) => {
+      const val = Number(ev.target.value);
+      targets.focus_min = val;
+      syncFocusControls();
+      await fetch('/api/calibrate/targets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focus_min: val }),
+      });
+    });
+
+    document.getElementById('audio-mode-select').addEventListener('change', (ev) => {
+      audioMode = ev.target.value;
+      stopSolidTone();
+      nextBeepAt = 0;
+    });
 
     document.getElementById('target-width-slider').addEventListener('input', async (ev) => {
       const pct = parseInt(ev.target.value, 10);
@@ -766,9 +938,11 @@
       document.getElementById('target-width-slider').value = pct;
       document.getElementById('target-width-val').textContent = `${pct}%`;
       updateGaugeTarget();
+      syncFocusControls();
 
       if (isMock) {
         document.getElementById('mock-panel').style.display = 'block';
+        document.body.classList.add('has-mock-dock');
       }
 
       renderTabs();

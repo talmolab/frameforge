@@ -128,11 +128,21 @@ class CalibrationHandler(BaseHTTPRequestHandler):
 
         if path == "/api/calibrate/targets":
             allowed = {
-                "focus_min", "p5_min", "p50_min", "p50_max", "p95_max",
+                "focus_min", "focus_metric", "p5_min", "p50_min", "p50_max", "p95_max",
                 "target_width_frac", "target_width_tol_frac", "charuco_target_corners",
             }
-            updates = {k: float(v) if k != "charuco_target_corners" else int(v)
-                       for k, v in body.items() if k in allowed}
+            updates: dict[str, object] = {}
+            for k, v in body.items():
+                if k not in allowed:
+                    continue
+                if k == "charuco_target_corners":
+                    updates[k] = int(v)
+                elif k == "focus_metric":
+                    mode = str(v)
+                    if mode in ("tenengrad", "esf", "laplacian"):
+                        updates[k] = mode
+                else:
+                    updates[k] = float(v)
             return self._json(200, {"targets": self.server.session.update_targets(**updates)})
 
         if path == "/api/mock/lens":
