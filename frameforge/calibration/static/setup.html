@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FrameForge — Rack Camera Matching</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">FrameForge</span>
+      <span class="brand-sub" id="host-meta">loading…</span>
+    </div>
+    <nav class="steps-nav">
+      <a class="step-link active" href="/setup">1. Match Cameras</a>
+      <span class="step-sep">/</span>
+      <a class="step-link" href="/calibrate">2. Calibrate Lenses</a>
+    </nav>
+    <div class="actions">
+      <button id="btn-reset" type="button">Reset</button>
+      <button id="btn-save" type="button">Save Only</button>
+      <button id="btn-save-calib" class="btn-primary" type="button">Save &amp; Calibrate →</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="banner">
+      <div>
+        Click each live camera feed in rack order (<strong>1 → N</strong>) to assign
+        <span class="mono">cam_01</span> … <span class="mono">cam_06</span>.
+        Click an assigned tile to remove it.
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="badge badge-info" id="next-slot">Next: cam_01</span>
+        <span class="badge badge-neutral" id="assign-count">0 / 0 assigned</span>
+      </div>
+    </div>
+
+    <div class="cam-grid" id="cam-grid"></div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const grid = document.getElementById('cam-grid');
+    const hostMeta = document.getElementById('host-meta');
+    const nextSlotEl = document.getElementById('next-slot');
+    const assignCountEl = document.getElementById('assign-count');
+    const toastEl = document.getElementById('toast');
+
+    let cameras = [];
+    // Ordered list of serials representing cam_01, cam_02, ...
+    let order = [];
+    let gridSource = null;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      setTimeout(() => toastEl.classList.remove('show'), 2600);
+    }
+
+    function camIdForIndex(idx) {
+      return `cam_${String(idx + 1).padStart(2, '0')}`;
+    }
+
+    function updateBanner() {
+      const nextId = camIdForIndex(order.length);
+      nextSlotEl.textContent = order.length < cameras.length ? `Next: ${nextId}` : 'All assigned';
+      nextSlotEl.className = order.length === cameras.length && cameras.length > 0
+        ? 'badge badge-success' : 'badge badge-info';
+      assignCountEl.textContent = `${order.length} / ${cameras.length} assigned`;
+      document.getElementById('btn-save').disabled = order.length === 0;
+      document.getElementById('btn-save-calib').disabled = order.length === 0;
+    }
+
+    function renderGrid() {
+      // Build tiles once if empty, otherwise update classes/badges without restarting MJPEG streams
+      if (grid.children.length !== cameras.length) {
+        grid.innerHTML = '';
+        for (const cam of cameras) {
+          const tile = document.createElement('div');
+          tile.className = 'cam-tile';
+          tile.dataset.serial = cam.serial;
+          tile.innerHTML = `
+            <div class="tile-viewport">
+              <img data-role="feed" alt="Camera ${cam.serial}">
+              <div class="tile-badge-tl" data-role="slot">Click to assign</div>
+              <div class="tile-badge-tr"><span class="badge badge-success"><span class="dot"></span>LIVE</span></div>
+            </div>
+            <div class="tile-footer">
+              <div>
+                <div class="tile-serial">SN ${cam.serial}</div>
+                <div class="tile-meta">${cam.model} · ${cam.assigned_ip || cam.ip}</div>
+              </div>
+              <span class="badge badge-neutral" data-role="state">unassigned</span>
+            </div>
+          `;
+          tile.addEventListener('click', () => toggleAssign(cam.serial));
+          grid.appendChild(tile);
+        }
+      }
+
+      for (const tile of grid.children) {
+        const serial = tile.dataset.serial;
+        const idx = order.indexOf(serial);
+        const slotEl = tile.querySelector('[data-role="slot"]');
+        const stateEl = tile.querySelector('[data-role="state"]');
+        if (idx >= 0) {
+          const cid = camIdForIndex(idx);
+          tile.classList.add('assigned');
+          slotEl.textContent = `${idx + 1} · ${cid}`;
+          stateEl.textContent = cid;
+          stateEl.className = 'badge badge-success';
+        } else {
+          tile.classList.remove('assigned');
+          slotEl.textContent = 'Click to assign';
+          stateEl.textContent = 'unassigned';
+          stateEl.className = 'badge badge-neutral';
+        }
+      }
+      updateBanner();
+    }
+
+    function toggleAssign(serial) {
+      const idx = order.indexOf(serial);
+      if (idx >= 0) {
+        order.splice(idx, 1);
+      } else {
+        order.push(serial);
+      }
+      renderGrid();
+    }
+
+    async function saveMapping(andCalibrate) {
+      const mapping = {};
+      order.forEach((serial, i) => {
+        mapping[camIdForIndex(i)] = serial;
+      });
+      const res = await fetch('/api/cameras/assign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mapping }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Failed to save mapping');
+        return;
+      }
+      showToast(`Saved ${order.length} cameras to ${data.path}`);
+      if (andCalibrate) {
+        if (gridSource) gridSource.close();
+        window.location.href = '/calibrate';
+      }
+    }
+
+    function startGridStream() {
+      if (gridSource) gridSource.close();
+      gridSource = new EventSource('/api/match/stream');
+      gridSource.onmessage = (ev) => {
+        try {
+          const { frames } = JSON.parse(ev.data);
+          if (!frames) return;
+          for (const tile of grid.children) {
+            const b64 = frames[tile.dataset.serial];
+            if (b64) {
+              const img = tile.querySelector('[data-role="feed"]');
+              if (img) img.src = 'data:image/jpeg;base64,' + b64;
+            }
+          }
+        } catch (_) {}
+      };
+    }
+
+    window.addEventListener('beforeunload', () => {
+      if (gridSource) gridSource.close();
+    });
+
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      order = [];
+      renderGrid();
+    });
+    document.getElementById('btn-save').addEventListener('click', () => saveMapping(false));
+    document.getElementById('btn-save-calib').addEventListener('click', () => saveMapping(true));
+
+    async function init() {
+      const res = await fetch('/api/cameras?mode=match');
+      const data = await res.json();
+      cameras = data.cameras || [];
+      hostMeta.textContent = `${data.hostname}${data.mock ? ' · mock' : ''} · ${cameras.length} cameras`;
+      // Pre-populate order from existing cam_id assignments if present
+      const assigned = cameras
+        .filter(c => c.cam_id)
+        .sort((a, b) => a.cam_id.localeCompare(b.cam_id));
+      order = assigned.map(c => c.serial);
+      renderGrid();
+      startGridStream();
+    }
+
+    init();
+  </script>
+</body>
+</html>
