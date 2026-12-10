@@ -415,13 +415,27 @@ button:disabled {
   background: transparent;
   border: none;
   border-bottom: 1px solid var(--color-border);
+  border-left: 3px solid transparent;
   border-radius: 0;
-  padding: 0 0 20px 0;
+  padding: 10px 12px 18px 12px;
+  transition: background-color 200ms var(--ease), border-color 200ms var(--ease);
+}
+
+.panel.status-ok {
+  background: rgba(76, 195, 138, 0.11);
+  border-left-color: var(--color-success);
+  border-bottom-color: rgba(76, 195, 138, 0.25);
+}
+
+.panel-stack .badge {
+  font-size: 0.82rem;
+  padding: 3px 10px;
 }
 
 .calib-grid > .panel {
   border-bottom: none;
-  padding-bottom: 0;
+  border-left: none;
+  padding: 0;
 }
 
 .panel-stack {

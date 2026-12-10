@@ -51,7 +51,7 @@
       <!-- Right: Live Telemetry + Real-time Charts (ordered: 1. Zoom -> 2. Focus -> 3. Iris) -->
       <div class="panel-stack">
         <!-- 1. ChArUco Objective Zoom & Framing -->
-        <section class="panel">
+        <section class="panel" id="panel-zoom">
           <div class="panel-head">
             <span class="panel-title">1. Zoom &amp; Framing (ChArUco)</span>
             <span class="badge badge-neutral" id="zoom-badge">NO BOARD</span>
@@ -74,10 +74,11 @@
         </section>
 
         <!-- 2. Focus -->
-        <section class="panel">
+        <section class="panel" id="panel-focus">
           <div class="panel-head">
             <span class="panel-title">2. Focus (Laplacian Variance)</span>
             <div style="display:flex;gap:6px;align-items:center;">
+              <button id="btn-audio" type="button" style="padding:2px 8px;font-size:0.72rem;" title="Warm C4 chime cue (solid tone ≥ 500)">Audio: Off</button>
               <button id="btn-reset-peak" type="button" style="padding:2px 8px;font-size:0.72rem;">Reset peak</button>
               <span class="badge badge-neutral" id="focus-badge">--</span>
             </div>
@@ -90,7 +91,7 @@
         </section>
 
         <!-- 3. Illumination / Iris -->
-        <section class="panel">
+        <section class="panel" id="panel-exp">
           <div class="panel-head">
             <span class="panel-title">3. Iris / Illumination (p5 / p50 / p95)</span>
             <span class="badge badge-neutral" id="exp-badge">--</span>
@@ -395,6 +396,7 @@
       const fBadge = document.getElementById('focus-badge');
       fBadge.textContent = m.focus_ok ? `OK ≥${targets.focus_min}` : `LOW <${targets.focus_min}`;
       fBadge.className = `badge ${m.focus_ok ? 'badge-success' : 'badge-warning'}`;
+      document.getElementById('panel-focus').classList.toggle('status-ok', m.focus_ok);
 
       // Exposure
       document.getElementById('val-p5').textContent = Math.round(m.p5);
@@ -403,9 +405,11 @@
       const eBadge = document.getElementById('exp-badge');
       eBadge.textContent = m.exposure_ok ? 'OK' : m.exposure_flags.join(', ').toUpperCase();
       eBadge.className = `badge ${m.exposure_ok ? 'badge-success' : 'badge-warning'}`;
+      document.getElementById('panel-exp').classList.toggle('status-ok', m.exposure_ok);
 
       // Board / Zoom
       const b = m.board;
+      document.getElementById('panel-zoom').classList.toggle('status-ok', Boolean(b.detected && b.zoom_status === 'ok'));
       document.getElementById('bar-corners').textContent = `${b.corners} / ${targets.charuco_target_corners}`;
       const targetPx = Math.round(m.frame_width * targets.target_width_frac);
       document.getElementById('bar-target-px').textContent = `(target ~${targetPx} px)`;
@@ -449,7 +453,143 @@
       drawHud(m);
       drawFocusChart();
       drawExposureChart();
+      updateParkingAudio(m.focus);
     }
+
+    // Warm BMW-style PDC / C4 musical chime cue for hands-free focus tuning (solid tone >= 500)
+    const AUDIO_SOLID_THRESHOLD = 500;
+    const AUDIO_MIN_FOCUS = 40;
+    const C4_HZ = 261.63;
+    const E4_HZ = 329.63;
+    const G4_HZ = 392.00;
+    let audioEnabled = false;
+    let audioCtx = null;
+    let solidOsc1 = null;
+    let solidOsc2 = null;
+    let solidGain = null;
+    let nextBeepAt = 0;
+    let latestFocusForAudio = 0;
+    let audioLoopId = null;
+
+    function stopSolidTone() {
+      if (solidGain && audioCtx) {
+        solidGain.gain.setTargetAtTime(0.0, audioCtx.currentTime, 0.035);
+      }
+    }
+
+    function playWarmChime(freqHz, durationSec) {
+      if (!audioCtx || audioCtx.state !== 'running') return;
+      const now = audioCtx.currentTime;
+
+      // Fundamental + soft octave overtone through a low-pass filter (BMW gong warmth)
+      const osc1 = audioCtx.createOscillator();
+      const osc2 = audioCtx.createOscillator();
+      const overtoneGain = audioCtx.createGain();
+      const filter = audioCtx.createBiquadFilter();
+      const env = audioCtx.createGain();
+
+      osc1.type = 'sine';
+      osc2.type = 'triangle';
+      osc1.frequency.setValueAtTime(freqHz, now);
+      osc2.frequency.setValueAtTime(freqHz * 2, now);
+      overtoneGain.gain.setValueAtTime(0.16, now);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(720, now);
+
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.11, now + 0.014);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+      osc1.connect(filter);
+      osc2.connect(overtoneGain);
+      overtoneGain.connect(filter);
+      filter.connect(env);
+      env.connect(audioCtx.destination);
+
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + durationSec + 0.02);
+      osc2.stop(now + durationSec + 0.02);
+    }
+
+    function audioTick() {
+      if (!audioEnabled || !audioCtx) return;
+      const focus = latestFocusForAudio;
+      const nowMs = performance.now();
+
+      if (focus >= AUDIO_SOLID_THRESHOLD) {
+        // Warm, calm steady C4 + G4 fifth hum (locked in)
+        solidGain.gain.setTargetAtTime(0.065, audioCtx.currentTime, 0.04);
+        nextBeepAt = nowMs + 140;
+      } else {
+        stopSolidTone();
+        if (focus >= AUDIO_MIN_FOCUS && nowMs >= nextBeepAt) {
+          const t = Math.max(0, Math.min(1, (focus - AUDIO_MIN_FOCUS) / (AUDIO_SOLID_THRESHOLD - AUDIO_MIN_FOCUS)));
+          // Snappy parking-sensor acceleration right up to the constant tone (560ms -> 55ms)
+          const intervalMs = 560 * Math.pow(1 - t * 0.90, 1.35) + 55;
+          const freqHz = t < 0.45 ? C4_HZ : (t < 0.8 ? E4_HZ : G4_HZ);
+          const chimeDur = Math.max(0.042, Math.min(0.12, (intervalMs / 1000) * 0.72));
+          playWarmChime(freqHz, chimeDur);
+          nextBeepAt = nowMs + intervalMs;
+        }
+      }
+      audioLoopId = requestAnimationFrame(audioTick);
+    }
+
+    function updateParkingAudio(focus) {
+      latestFocusForAudio = focus;
+    }
+
+    function setAudioEnabled(on) {
+      audioEnabled = on;
+      const btn = document.getElementById('btn-audio');
+      btn.textContent = on ? 'Audio: On (≥500)' : 'Audio: Off';
+      btn.className = on ? 'btn-success' : '';
+
+      if (on) {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const filter = audioCtx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.value = 650;
+
+          solidOsc1 = audioCtx.createOscillator();
+          solidOsc2 = audioCtx.createOscillator();
+          const fifthGain = audioCtx.createGain();
+          solidGain = audioCtx.createGain();
+
+          solidOsc1.type = 'sine';
+          solidOsc2.type = 'sine';
+          solidOsc1.frequency.value = C4_HZ;
+          solidOsc2.frequency.value = G4_HZ;
+          fifthGain.gain.value = 0.35;
+          solidGain.gain.value = 0.0;
+
+          solidOsc1.connect(filter);
+          solidOsc2.connect(fifthGain);
+          fifthGain.connect(filter);
+          filter.connect(solidGain);
+          solidGain.connect(audioCtx.destination);
+
+          solidOsc1.start();
+          solidOsc2.start();
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        nextBeepAt = 0;
+        if (!audioLoopId) audioLoopId = requestAnimationFrame(audioTick);
+      } else {
+        stopSolidTone();
+        if (audioLoopId) {
+          cancelAnimationFrame(audioLoopId);
+          audioLoopId = null;
+        }
+      }
+    }
+
+    document.getElementById('btn-audio').addEventListener('click', () => {
+      setAudioEnabled(!audioEnabled);
+    });
 
     async function selectCamera(serial) {
       if (evtSource) {
@@ -641,6 +781,7 @@
     }
 
     window.addEventListener('beforeunload', () => {
+      setAudioEnabled(false);
       if (evtSource) evtSource.close();
       liveImg.src = '';
     });
