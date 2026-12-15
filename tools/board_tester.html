@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FrameForge — 4-Option Board Field Tester</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+
+    :root {
+      --bg-deep: #0f0f10;
+      --bg: #141415;
+      --bg-elevated: #19191b;
+      --bg-surface: #232325;
+      --text: #ededed;
+      --text-secondary: #a1a1a6;
+      --text-muted: #85858b;
+      --border: rgba(237, 237, 237, 0.08);
+      --border-active: rgba(237, 237, 237, 0.24);
+      --success: #4cc38a;
+      --success-glow: rgba(76, 195, 138, 0.12);
+      --warning: #e2a54a;
+      --warning-glow: rgba(226, 165, 74, 0.12);
+      --info: #6aa6dc;
+      --info-glow: rgba(106, 166, 220, 0.12);
+      --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-sans);
+      font-variant-numeric: tabular-nums;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--bg-deep);
+      border-bottom: 1px solid var(--border);
+      padding: 0 28px;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand-title { font-weight: 600; font-size: 0.95rem; }
+    .brand-sub { font-family: var(--font-mono); font-size: 0.76rem; color: var(--text-muted); }
+
+    .actions { display: flex; align-items: center; gap: 10px; }
+
+    button, a.btn {
+      font-family: var(--font-sans);
+      font-size: 0.82rem;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 2px;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-secondary);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    button:hover, a.btn:hover { background: rgba(237,237,237,0.05); border-color: var(--border-active); color: var(--text); }
+    .btn-primary { background: var(--text); color: var(--bg); border-color: transparent; }
+    .btn-primary:hover { background: #fff; color: var(--bg); }
+
+    .page {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 20px 28px 48px;
+    }
+
+    .mode-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+    }
+
+    .tabs { display: flex; gap: 18px; flex-wrap: wrap; }
+    .tab {
+      padding: 0 2px 10px 2px;
+      margin-bottom: -1px;
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+    .tab:hover { background: transparent; border-color: transparent; border-bottom-color: var(--border-active); color: var(--text); }
+    .tab.active { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(360px, 1fr);
+      gap: 32px;
+      align-items: start;
+    }
+    @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+
+    .viewport {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      background: var(--bg-deep);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+    }
+    .viewport video, .viewport img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      filter: grayscale(100%);
+    }
+    .placeholder {
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.86rem;
+      padding: 24px;
+    }
+
+    .bar {
+      margin-top: 12px;
+      padding: 10px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+    .bar strong { color: var(--text); font-weight: 500; }
+
+    .stack { display: flex; flex-direction: column; gap: 18px; }
+
+    .panel {
+      padding: 12px 14px 18px 14px;
+      border-bottom: 1px solid var(--border);
+      border-left: 3px solid transparent;
+      transition: background-color 180ms ease, border-color 180ms ease;
+    }
+    .panel.ok {
+      background: rgba(76, 195, 138, 0.11);
+      border-left-color: var(--success);
+      border-bottom-color: rgba(76, 195, 138, 0.25);
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .panel-title { font-size: 0.84rem; font-weight: 500; }
+
+    .badge {
+      display: inline-flex;
+      padding: 3px 10px;
+      border-radius: 2px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 500;
+    }
+    .badge-neutral { background: var(--bg-elevated); color: var(--text-secondary); }
+    .badge-ok { background: var(--success-glow); color: var(--success); }
+    .badge-warn { background: var(--warning-glow); color: var(--warning); }
+    .badge-info { background: var(--info-glow); color: var(--info); }
+
+    .big { font-family: var(--font-mono); font-size: 1.6rem; font-weight: 500; line-height: 1.2; }
+    .sub { font-family: var(--font-mono); font-size: 0.76rem; color: var(--text-muted); margin-top: 4px; }
+
+    .dec-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      margin-top: 6px;
+    }
+    .dec-table th, .dec-table td {
+      padding: 8px 6px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    .dec-table th { color: var(--text-muted); font-weight: 500; font-size: 0.72rem; }
+    .dec-table td.hit { color: var(--success); font-weight: 500; }
+
+    .control-row {
+      display: grid;
+      grid-template-columns: 120px 1fr 56px;
+      align-items: center;
+      gap: 10px;
+      margin-top: 10px;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+    .control-row input[type="range"] { width: 100%; accent-color: var(--text); }
+    .control-row .val { font-family: var(--font-mono); text-align: right; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">FrameForge Board Field Tester</span>
+      <span class="brand-sub">Live B/W IR Limit Test · All 4 Configurations</span>
+    </div>
+    <div class="actions">
+      <a class="btn" href="/download/test-pack.pdf">Download 4-Option PDF</a>
+      <label class="btn" style="cursor:pointer;">
+        Upload Photo
+        <input id="file-input" type="file" accept="image/*" hidden>
+      </label>
+      <button id="btn-cam" class="btn-primary" type="button">Start Webcam</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="mode-bar">
+      <div class="tabs" id="mode-tabs">
+        <button type="button" class="tab active" data-mode="auto">Auto (All 4)</button>
+        <button type="button" class="tab" data-mode="code128">1. Code 128B</button>
+        <button type="button" class="tab" data-mode="aruco">2. ArUco 2-of-31 RS</button>
+        <button type="button" class="tab" data-mode="qr">3. QR ECC-H</button>
+        <button type="button" class="tab" data-mode="both">4. Both (128B + QR)</button>
+      </div>
+      <span class="badge badge-info" id="status-pill">IDLE</span>
+    </div>
+
+    <div class="grid">
+      <section>
+        <div class="viewport" id="viewport">
+          <div class="placeholder" id="placeholder">
+            Click <strong>Start Webcam</strong> to test printed sheets live in pure B/W,<br>
+            or click <strong>Upload Photo</strong> to test a snapshot from a Basler IR camera.
+          </div>
+          <video id="video" autoplay playsinline muted style="display:none;"></video>
+          <img id="photo" alt="Uploaded board" style="display:none;">
+        </div>
+        <canvas id="capture" hidden></canvas>
+        <div class="bar">
+          <div>Focus: <strong id="bar-focus">--</strong></div>
+          <div>ArUco Markers: <strong id="bar-markers">0 / 31</strong></div>
+          <div>ChArUco Corners: <strong id="bar-corners">0 / 48</strong></div>
+          <div>Latency: <strong id="bar-latency">-- ms</strong></div>
+        </div>
+      </section>
+
+      <div class="stack">
+        <section class="panel" id="panel-result">
+          <div class="panel-head">
+            <span class="panel-title">Active Detection Result</span>
+            <span class="badge badge-neutral" id="res-mode">NO LOCK</span>
+          </div>
+          <div class="big" id="res-payload">--</div>
+          <div class="sub" id="res-raw">Hold any of the 4 printed test sheets in front of the camera</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Per-Decoder Live Status &amp; Blur Limit</span>
+            <button id="btn-reset-limits" type="button" style="padding:2px 8px;font-size:0.72rem;">Reset limits</button>
+          </div>
+          <table class="dec-table">
+            <thead>
+              <tr>
+                <th>Configuration</th>
+                <th>Live Read</th>
+                <th>Min Focus Decoded</th>
+                <th>Hits</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1. Code 128B</td>
+                <td id="dec-code128">--</td>
+                <td id="lim-code128">--</td>
+                <td id="hits-code128">0</td>
+              </tr>
+              <tr>
+                <td>2. ArUco 2-of-31 RS</td>
+                <td id="dec-aruco">--</td>
+                <td id="lim-aruco">--</td>
+                <td id="hits-aruco">0</td>
+              </tr>
+              <tr>
+                <td>3. QR ECC-H</td>
+                <td id="dec-qr">--</td>
+                <td id="lim-qr">--</td>
+                <td id="hits-qr">0</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Stress-Test Blur Injection (Optional)</span>
+          </div>
+          <div class="control-row">
+            <label for="blur-slider">Extra blur σ</label>
+            <input id="blur-slider" type="range" min="0" max="8" step="0.2" value="0">
+            <span class="val" id="blur-val">0.0</span>
+          </div>
+          <div class="sub" style="margin-top:8px;">
+            Applies server-side Gaussian blur before decoding so you can test the exact defocus limit even with a sharp webcam.
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const video = document.getElementById('video');
+    const photo = document.getElementById('photo');
+    const placeholder = document.getElementById('placeholder');
+    const capCanvas = document.getElementById('capture');
+    const capCtx = capCanvas.getContext('2d');
+
+    let mode = 'auto';
+    let stream = null;
+    let timer = null;
+    let inflight = false;
+    let lastUploadedDataUrl = null;
+
+    const stats = {
+      code128: { minFocus: Infinity, hits: 0 },
+      aruco:   { minFocus: Infinity, hits: 0 },
+      qr:      { minFocus: Infinity, hits: 0 },
+    };
+
+    function updateResultUI(d) {
+      document.getElementById('bar-focus').textContent = d.focus.toFixed(1);
+      document.getElementById('bar-markers').textContent = `${d.aruco_markers} / 31`;
+      document.getElementById('bar-corners').textContent = `${d.charuco_corners} / 48`;
+      document.getElementById('bar-latency').textContent = `${d.latency_ms.toFixed(0)} ms`;
+
+      const panel = document.getElementById('panel-result');
+      const modeBadge = document.getElementById('res-mode');
+      const payloadEl = document.getElementById('res-payload');
+      const rawEl = document.getElementById('res-raw');
+
+      const labels = {
+        code128: 'CODE 128B',
+        aruco: 'ARUCO 2-of-31 RS',
+        qr: 'QR ECC-H',
+        both: 'CODE 128B + QR',
+        none: 'NO LOCK',
+      };
+
+      if (d.payload) {
+        panel.classList.add('ok');
+        modeBadge.textContent = labels[d.detected_mode] || d.detected_mode;
+        modeBadge.className = 'badge badge-ok';
+        payloadEl.textContent = `${d.payload.rig}  /  ${d.payload.cam_id}`;
+        rawEl.textContent = `raw: ${d.payload.raw} · focus=${d.focus.toFixed(1)} · ${d.width}×${d.height}`;
+      } else {
+        panel.classList.remove('ok');
+        modeBadge.textContent = 'NO LOCK';
+        modeBadge.className = 'badge badge-neutral';
+        payloadEl.textContent = '--';
+        rawEl.textContent = `Scanning (${mode}) · focus=${d.focus.toFixed(1)} · markers=${d.aruco_markers}`;
+      }
+
+      for (const key of ['code128', 'aruco', 'qr']) {
+        const hit = d.per_decoder[key];
+        const cell = document.getElementById(`dec-${key}`);
+        if (hit) {
+          cell.textContent = `${hit.rig}/${hit.cam_id}`;
+          cell.className = 'hit';
+          stats[key].hits += 1;
+          if (d.focus < stats[key].minFocus) stats[key].minFocus = d.focus;
+        } else {
+          cell.textContent = '--';
+          cell.className = '';
+        }
+        document.getElementById(`lim-${key}`).textContent =
+          stats[key].minFocus < Infinity ? stats[key].minFocus.toFixed(1) : '--';
+        document.getElementById(`hits-${key}`).textContent = String(stats[key].hits);
+      }
+    }
+
+    async function sendImage(dataUrl) {
+      if (inflight) return;
+      inflight = true;
+      try {
+        const extra_blur = parseFloat(document.getElementById('blur-slider').value) || 0;
+        const res = await fetch('/api/detect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: dataUrl, mode, extra_blur }),
+        });
+        if (res.ok) updateResultUI(await res.json());
+      } catch (_) {}
+      finally { inflight = false; }
+    }
+
+    function captureWebcamTick() {
+      if (!stream || video.readyState < 2) return;
+      const w = Math.min(960, video.videoWidth || 640);
+      const h = Math.round(w * ((video.videoHeight || 480) / (video.videoWidth || 640)));
+      capCanvas.width = w;
+      capCanvas.height = h;
+      capCtx.drawImage(video, 0, 0, w, h);
+      sendImage(capCanvas.toDataURL('image/jpeg', 0.8));
+    }
+
+    async function toggleCamera() {
+      const btn = document.getElementById('btn-cam');
+      const pill = document.getElementById('status-pill');
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+        clearInterval(timer);
+        timer = null;
+        video.style.display = 'none';
+        placeholder.style.display = 'block';
+        btn.textContent = 'Start Webcam';
+        pill.textContent = 'IDLE';
+        pill.className = 'badge badge-info';
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 960 } },
+          audio: false,
+        });
+        lastUploadedDataUrl = null;
+        photo.style.display = 'none';
+        placeholder.style.display = 'none';
+        video.srcObject = stream;
+        video.style.display = 'block';
+        btn.textContent = 'Stop Webcam';
+        pill.textContent = 'LIVE WEBCAM';
+        pill.className = 'badge badge-ok';
+        timer = setInterval(captureWebcamTick, 180);
+      } catch (err) {
+        alert('Camera permission denied or unavailable: ' + err.message);
+      }
+    }
+
+    document.getElementById('btn-cam').addEventListener('click', toggleCamera);
+
+    document.getElementById('file-input').addEventListener('change', (ev) => {
+      const file = ev.target.files[0];
+      if (!file) return;
+      if (stream) toggleCamera();
+      const reader = new FileReader();
+      reader.onload = () => {
+        lastUploadedDataUrl = reader.result;
+        placeholder.style.display = 'none';
+        photo.src = lastUploadedDataUrl;
+        photo.style.display = 'block';
+        document.getElementById('status-pill').textContent = 'PHOTO';
+        sendImage(lastUploadedDataUrl);
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('mode-tabs').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-mode]');
+      if (!btn) return;
+      mode = btn.dataset.mode;
+      document.querySelectorAll('#mode-tabs .tab').forEach(b => b.classList.toggle('active', b === btn));
+      if (lastUploadedDataUrl) sendImage(lastUploadedDataUrl);
+    });
+
+    document.getElementById('blur-slider').addEventListener('input', (ev) => {
+      document.getElementById('blur-val').textContent = Number(ev.target.value).toFixed(1);
+      if (lastUploadedDataUrl) sendImage(lastUploadedDataUrl);
+    });
+
+    document.getElementById('btn-reset-limits').addEventListener('click', () => {
+      for (const k of Object.keys(stats)) {
+        stats[k] = { minFocus: Infinity, hits: 0 };
+        document.getElementById(`lim-${k}`).textContent = '--';
+        document.getElementById(`hits-${k}`).textContent = '0';
+      }
+    });
+  </script>
+</body>
+</html>

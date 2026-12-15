@@ -44,6 +44,7 @@
           <div>Board: <strong id="bar-corners">0 / 55</strong></div>
           <div>Width: <strong id="bar-width">-- px</strong> <span id="bar-target-px"></span></div>
           <div>Center: <strong id="bar-center">--</strong></div>
+          <div>QR: <strong id="bar-qr">--</strong></div>
           <div>Res: <strong id="bar-res">--</strong></div>
         </div>
       </section>
@@ -444,6 +445,7 @@
       // Board / Zoom
       const b = m.board;
       document.getElementById('panel-zoom').classList.toggle('status-ok', Boolean(b.detected && b.zoom_status === 'ok'));
+      document.getElementById('bar-qr').textContent = b.qr ? `${b.qr.rig} / ${b.qr.cam_id}` : '--';
       document.getElementById('bar-corners').textContent = `${b.corners} / ${targets.charuco_target_corners}`;
       const targetPx = Math.round(m.frame_width * targets.target_width_frac);
       document.getElementById('bar-target-px').textContent = `(target ~${targetPx} px)`;

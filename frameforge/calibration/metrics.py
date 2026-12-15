@@ -8,6 +8,146 @@ from dataclasses import asdict, dataclass, field
 import cv2
 import numpy as np
 
+QR_PREFIX = "FF|"
+
+_CODE128_PATTERNS = (
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312",
+    "132212", "221213", "221312", "231212", "112232", "122132", "122231", "113222",
+    "123122", "123221", "223211", "221132", "221231", "213212", "223112", "312131",
+    "311222", "321122", "321221", "312212", "322112", "322211", "212123", "212321",
+    "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+    "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121",
+    "313121", "211331", "231131", "213113", "231311", "213131", "311123", "311321",
+    "331121", "312113", "312311", "332111", "314111", "221411", "431111", "111224",
+    "111422", "121124", "121421", "141122", "141221", "112214", "112412", "122114",
+    "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+    "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112",
+    "421211", "212141", "214121", "412121", "111143", "111341", "131141", "114113",
+    "114311", "411113", "411311", "113141", "114131", "311141", "411131", "211412",
+    "211214", "211232", "2331112",
+)
+
+
+def _build_code128_templates(samples_per_mod: int = 4) -> tuple[np.ndarray, np.ndarray]:
+    """Precompute zero-mean unit-norm 1D templates for symbols 0..105 and Stop (106)."""
+    def to_vec(pat: str) -> np.ndarray:
+        vals: list[float] = []
+        for idx, ch in enumerate(pat):
+            val = -1.0 if idx % 2 == 0 else 1.0  # black bar = -1, white space = +1
+            vals.extend([val] * (int(ch) * samples_per_mod))
+        arr = np.asarray(vals, dtype=np.float32)
+        arr -= arr.mean()
+        norm = float(np.linalg.norm(arr))
+        return arr / norm if norm > 0 else arr
+
+    syms = np.stack([to_vec(p) for p in _CODE128_PATTERNS[:106]], axis=0)
+    stop = to_vec(_CODE128_PATTERNS[106])
+    return syms, stop
+
+
+_CODE128_SYMS, _CODE128_STOP = _build_code128_templates(4)
+
+
+def _decode_code128_profile(profile: np.ndarray) -> str | None:
+    """Decode a 1D luminance profile (left-to-right) as a Code 128B string via correlation."""
+    p = profile.astype(np.float32)
+    lo, hi = float(np.percentile(p, 5)), float(np.percentile(p, 95))
+    if hi - lo < 25.0:
+        return None
+    # 1D unsharp mask to recover blurred bar edges
+    smooth = cv2.GaussianBlur(p.reshape(1, -1), (0, 0), 2.0).ravel()
+    sharp = np.clip(1.9 * p - 0.9 * smooth, 0.0, 255.0)
+    thresh = (lo + hi) * 0.5
+    dark = np.flatnonzero(sharp < thresh)
+    if dark.size < 40:
+        return None
+    x0, x1 = int(dark[0]), int(dark[-1]) + 1
+    span = x1 - x0
+    if span < 60:
+        return None
+    seg = sharp[x0:x1]
+
+    # Candidate payload lengths (e.g. FF|rig|cam is typically 7..36 chars)
+    spm = 4
+    sym_len = 11 * spm
+    stop_len = 13 * spm
+    for n_chars in range(5, 38):
+        total_mod = 11 * (n_chars + 2) + 13
+        if span < total_mod * 0.9:
+            continue
+        resampled = cv2.resize(
+            seg.reshape(1, -1), (total_mod * spm, 1), interpolation=cv2.INTER_LINEAR
+        ).ravel()
+
+        # Quick check on Start B (104) and Stop (106)
+        start_chunk = resampled[:sym_len]
+        start_chunk = start_chunk - start_chunk.mean()
+        sn = float(np.linalg.norm(start_chunk))
+        if sn == 0.0 or float(np.dot(start_chunk / sn, _CODE128_SYMS[104])) < 0.65:
+            continue
+
+        stop_chunk = resampled[-stop_len:]
+        stop_chunk = stop_chunk - stop_chunk.mean()
+        en = float(np.linalg.norm(stop_chunk))
+        if en == 0.0 or float(np.dot(stop_chunk / en, _CODE128_STOP)) < 0.65:
+            continue
+
+        # Decode all data symbols + checksum
+        codes: list[int] = []
+        for idx in range(1, n_chars + 2):
+            chunk = resampled[idx * sym_len:(idx + 1) * sym_len]
+            chunk = chunk - chunk.mean()
+            cn = float(np.linalg.norm(chunk))
+            if cn == 0.0:
+                codes = []
+                break
+            scores = _CODE128_SYMS @ (chunk / cn)
+            codes.append(int(np.argmax(scores)))
+        if len(codes) != n_chars + 1:
+            continue
+
+        data_codes, expected_chk = codes[:-1], codes[-1]
+        if any(c >= 95 for c in data_codes):
+            continue
+        chk = (104 + sum((i + 1) * c for i, c in enumerate(data_codes))) % 103
+        if chk == expected_chk:
+            return "".join(chr(c + 32) for c in data_codes)
+    return None
+
+
+def decode_board_code128(gray: np.ndarray) -> dict[str, str] | None:
+    """Scan horizontal bands (normal & 180-deg rotated) for a blur-tolerant Code 128B board ID."""
+    h, _ = gray.shape[:2]
+    band_h = max(12, h // 24)
+    # Prioritize bottom & top bands where the barcode lives on the calibration sheet
+    y_starts = [
+        int(h * 0.80), int(h * 0.85), int(h * 0.75),
+        int(h * 0.10), int(h * 0.15), int(h * 0.50),
+    ]
+    for y0 in y_starts:
+        y1 = min(h, y0 + band_h)
+        if y1 - y0 < 6:
+            continue
+        profile = gray[y0:y1, :].mean(axis=0)
+        for cand in (profile, profile[::-1]):
+            text = _decode_code128_profile(cand)
+            if text:
+                parsed = parse_qr_payload(text)
+                if parsed is not None:
+                    return parsed
+    return None
+
+
+def parse_qr_payload(text: str) -> dict[str, str] | None:
+    """Parse ``FF|<rig>|<cam>`` payload into ``{rig, cam_id, raw}``."""
+    raw = (text or "").strip()
+    if not raw.startswith(QR_PREFIX):
+        return None
+    parts = raw[len(QR_PREFIX):].split("|")
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return None
+    return {"rig": parts[0], "cam_id": parts[1], "raw": raw}
+
 
 @dataclass
 class CalibrationTargets:
@@ -47,6 +187,7 @@ class BoardMeasurement:
     center_dy_px: float | None = None
     zoom_status: str = "not_found"  # "ok" | "zoom_in" | "zoom_out" | "not_found"
     corner_points: list[list[float]] = field(default_factory=list)
+    qr: dict[str, str] | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -198,16 +339,148 @@ def compute_norm_tenengrad(gray: np.ndarray, bbox: list[float] | None) -> tuple[
     return float(np.percentile(mag, 98.5) * 100.0), source
 
 
+def _gf32_mul(a: int, b: int) -> int:
+    """GF(2^5) multiplication with primitive polynomial x^5 + x^2 + 1 (0x25)."""
+    res = 0
+    for _ in range(5):
+        if b & 1:
+            res ^= a
+        a <<= 1
+        if a & 32:
+            a ^= 0x25
+        b >>= 1
+    return res
+
+
+def _gf32_inv(a: int) -> int:
+    """Multiplicative inverse in GF(32) via Fermat's Little Theorem (a^30)."""
+    if a == 0:
+        raise ValueError("zero has no inverse in GF(32)")
+    res = 1
+    base = a
+    exp = 30
+    while exp:
+        if exp & 1:
+            res = _gf32_mul(res, base)
+        base = _gf32_mul(base, base)
+        exp >>= 1
+    return res
+
+
+def encode_gf32_aruco_ids(rig_num: int, cam_num: int, num_markers: int = 31) -> list[int]:
+    """Generate 31 unique DICT_4X4_1000 IDs (0..991) using a 2-of-31 GF(32) RS line.
+
+    Supports 64 rigs (0..63) x 16 cameras (1..16) = 1,024 unique boards.
+    Any 2 detected markers out of 31 uniquely recover (rig_num, cam_num).
+    """
+    board_id = (rig_num % 64) * 16 + (max(1, min(16, cam_num)) - 1)
+    a = (board_id >> 5) & 31
+    b = board_id & 31
+    return [s * 32 + (_gf32_mul(a, s) ^ b) for s in range(num_markers)]
+
+
+def decode_gf32_aruco_ids(marker_ids: list[int] | set[int]) -> dict[str, str] | None:
+    """Recover (rig, cam) from ANY 2+ detected DICT_4X4_1000 marker IDs via GF(32) voting."""
+    pts = [(m // 32, m % 32) for m in set(marker_ids) if 0 <= m < 992]
+    if len(pts) < 2:
+        return None
+
+    votes: dict[int, int] = {}
+    for i in range(len(pts)):
+        s1, y1 = pts[i]
+        for j in range(i + 1, len(pts)):
+            s2, y2 = pts[j]
+            if s1 == s2:
+                continue
+            a = _gf32_mul(y1 ^ y2, _gf32_inv(s1 ^ s2))
+            b = y1 ^ _gf32_mul(a, s1)
+            board_id = (a << 5) | b
+            votes[board_id] = votes.get(board_id, 0) + 1
+
+    if not votes:
+        return None
+    best_id, best_count = max(votes.items(), key=lambda kv: kv[1])
+    # If 3+ markers were found, require at least 2 agreeing pairs (3+ collinear markers)
+    if len(pts) >= 3 and best_count < 2:
+        return None
+
+    rig_num = best_id // 16
+    cam_num = (best_id % 16) + 1
+    rig_str = f"rig{rig_num:02d}"
+    cam_str = f"cam_{cam_num:02d}"
+    return {"rig": rig_str, "cam_id": cam_str, "raw": f"ARUCO|{rig_str}|{cam_str}"}
+
+
+def decode_embedded_aruco_id(gray: np.ndarray) -> dict[str, str] | None:
+    """Decode rig/cam from 2-of-31 GF(32) Reed-Solomon ArUco markers on a ChArUco board."""
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000)
+    params = cv2.aruco.DetectorParameters()
+    params.adaptiveThreshWinSizeMin = 5
+    params.adaptiveThreshWinSizeMax = 35
+    params.adaptiveThreshWinSizeStep = 10
+    detector = cv2.aruco.ArucoDetector(aruco_dict, params)
+
+    found: set[int] = set()
+    blurred = cv2.GaussianBlur(gray, (0, 0), 3.0)
+    sharp = cv2.addWeighted(gray, 2.2, blurred, -1.2, 0)
+    for img in (gray, sharp):
+        _, ids, _ = detector.detectMarkers(img)
+        if ids is not None and len(ids) > 0:
+            found.update(int(i) for i in ids.flatten())
+            decoded = decode_gf32_aruco_ids(found)
+            if decoded is not None:
+                return decoded
+    return None
+
+
+def decode_board_qr(
+    gray: np.ndarray,
+    qr_detector: cv2.QRCodeDetector | None = None,
+) -> dict[str, str] | None:
+    """Decode the board's rig/cam ID from Embedded ArUco IDs, Code 128B, or QR code."""
+    aruco_id = decode_embedded_aruco_id(gray)
+    if aruco_id is not None:
+        return aruco_id
+
+    c128 = decode_board_code128(gray)
+    if c128 is not None:
+        return c128
+
+    detector = qr_detector or cv2.QRCodeDetector()
+
+    candidates = [gray]
+    # Stage 2: Unsharp mask to recover soft edges when focus is loose
+    blurred = cv2.GaussianBlur(gray, (0, 0), 2.5)
+    sharp = cv2.addWeighted(gray, 1.9, blurred, -0.9, 0)
+    candidates.append(sharp)
+    # Stage 3: Otsu threshold on sharpened image for low-contrast / uneven IR lighting
+    _, otsu = cv2.threshold(sharp, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    candidates.append(otsu)
+
+    for img in candidates:
+        try:
+            text, _, _ = detector.detectAndDecode(img)
+        except cv2.error:
+            continue
+        if text:
+            parsed = parse_qr_payload(text)
+            if parsed is not None:
+                return parsed
+    return None
+
+
 def _measure_charuco_raw(
     detector: cv2.aruco.CharucoDetector,
     gray: np.ndarray,
     targets: CalibrationTargets,
+    qr_detector: cv2.QRCodeDetector | None = None,
 ) -> tuple[BoardMeasurement, np.ndarray | None, np.ndarray | None]:
-    """Detect the ChArUco board and return measurement plus raw corners/ids."""
+    """Detect the ChArUco board, optional ID code, and return measurement plus raw corners/ids."""
     height, width = gray.shape[:2]
+    qr_info = decode_board_qr(gray, qr_detector)
     charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
     if charuco_corners is None or len(charuco_corners) == 0:
-        return BoardMeasurement(detected=False, corners=0, zoom_status="not_found"), None, None
+        return BoardMeasurement(detected=False, corners=0, zoom_status="not_found", qr=qr_info), None, None
 
     pts = charuco_corners.reshape(-1, 2)
     num_corners = int(len(pts))
@@ -247,6 +520,7 @@ def _measure_charuco_raw(
         center_dy_px=round(dy, 1),
         zoom_status=zoom_status,
         corner_points=[[round(float(p[0]), 1), round(float(p[1]), 1)] for p in pts],
+        qr=qr_info,
     )
     return board, charuco_corners, charuco_ids
 
@@ -255,9 +529,10 @@ def measure_charuco(
     detector: cv2.aruco.CharucoDetector,
     gray: np.ndarray,
     targets: CalibrationTargets,
+    qr_detector: cv2.QRCodeDetector | None = None,
 ) -> BoardMeasurement:
     """Detect the ChArUco board and evaluate apparent size against zoom targets."""
-    board, _, _ = _measure_charuco_raw(detector, gray, targets)
+    board, _, _ = _measure_charuco_raw(detector, gray, targets, qr_detector)
     return board
 
 
@@ -267,6 +542,7 @@ class CalibrationAnalyzer:
     def __init__(self, targets: CalibrationTargets | None = None) -> None:
         self.targets = targets or CalibrationTargets()
         self._detector = build_charuco_detector(self.targets)
+        self._qr_detector = cv2.QRCodeDetector()
         self._last_board = BoardMeasurement()
         self._last_edge_width_px: float | None = None
         self._last_ts: float | None = None
@@ -294,7 +570,9 @@ class CalibrationAnalyzer:
         self._last_ts = now
 
         if detect_board:
-            board, corners, ids = _measure_charuco_raw(self._detector, gray, self.targets)
+            board, corners, ids = _measure_charuco_raw(
+                self._detector, gray, self.targets, self._qr_detector
+            )
             self._last_board = board
             self._last_edge_width_px = compute_esf_edge_width(
                 gray, corners, ids, self.targets.charuco_cols
