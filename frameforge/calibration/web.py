@@ -128,7 +128,7 @@ class CalibrationHandler(BaseHTTPRequestHandler):
 
         if path == "/api/calibrate/targets":
             allowed = {
-                "focus_min", "focus_metric", "p5_min", "p50_min", "p50_max", "p95_max",
+                "focus_min", "focus_metric", "id_mode", "p5_min", "p50_min", "p50_max", "p95_max",
                 "target_width_frac", "target_width_tol_frac", "charuco_target_corners",
             }
             updates: dict[str, object] = {}
@@ -141,6 +141,10 @@ class CalibrationHandler(BaseHTTPRequestHandler):
                     mode = str(v)
                     if mode in ("tenengrad", "esf", "laplacian"):
                         updates[k] = mode
+                elif k == "id_mode":
+                    imode = str(v)
+                    if imode in ("auto", "code128", "aruco", "qr", "both"):
+                        updates[k] = imode
                 else:
                     updates[k] = float(v)
             return self._json(200, {"targets": self.server.session.update_targets(**updates)})

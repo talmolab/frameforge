@@ -141,9 +141,9 @@ class MockCameraSource:
 
     def _render_charuco_board(self) -> np.ndarray:
         aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000)
-        board = cv2.aruco.CharucoBoard([6, 12], 24.0, 18.75, aruco_dict)
-        # Render landscape (12 cols wide x 6 rows tall) by rotating 90 deg
-        img = board.generateImage((360, 720), marginSize=12, borderBits=1)
+        board = cv2.aruco.CharucoBoard([7, 9], 18.0, 13.5, aruco_dict)
+        # Render landscape (9 cols wide x 7 rows tall) by rotating 90 deg
+        img = board.generateImage((420, 540), marginSize=12, borderBits=1)
         rotated = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
         # Map 0..255 to realistic printed-paper reflectance (24..228) so nominal f/4 doesn't clip
         return np.clip(24 + (rotated.astype(np.float32) / 255.0) * 204.0, 0, 255).astype(np.uint8)

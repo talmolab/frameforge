@@ -41,10 +41,10 @@
           <canvas id="hud-canvas"></canvas>
         </div>
         <div class="viewport-bar">
-          <div>Board: <strong id="bar-corners">0 / 55</strong></div>
+          <div>Board: <strong id="bar-corners">0 / 48</strong></div>
           <div>Width: <strong id="bar-width">-- px</strong> <span id="bar-target-px"></span></div>
           <div>Center: <strong id="bar-center">--</strong></div>
-          <div>QR: <strong id="bar-qr">--</strong></div>
+          <div>ID: <strong id="bar-qr">--</strong></div>
           <div>Res: <strong id="bar-res">--</strong></div>
         </div>
       </section>
@@ -55,7 +55,16 @@
         <section class="panel" id="panel-zoom">
           <div class="panel-head">
             <span class="panel-title">1. Zoom &amp; Framing (ChArUco)</span>
-            <span class="badge badge-neutral" id="zoom-badge">NO BOARD</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="id-mode-select" aria-label="Board ID mode" style="padding:2px 6px;font-size:0.72rem;background:var(--color-bg-surface);color:var(--color-text);border:1px solid var(--color-border);border-radius:2px;">
+                <option value="auto">ID: Auto (All 4)</option>
+                <option value="code128">ID: 1. Code 128B</option>
+                <option value="aruco">ID: 2. ArUco 2-of-31 RS</option>
+                <option value="qr">ID: 3. QR ECC-H</option>
+                <option value="both">ID: 4. Both (128B+QR)</option>
+              </select>
+              <span class="badge badge-neutral" id="zoom-badge">NO BOARD</span>
+            </div>
           </div>
           <div class="metric-sub" id="zoom-detail">Place the ChArUco board on the cage floor</div>
           <div class="gauge-track">
@@ -445,7 +454,11 @@
       // Board / Zoom
       const b = m.board;
       document.getElementById('panel-zoom').classList.toggle('status-ok', Boolean(b.detected && b.zoom_status === 'ok'));
-      document.getElementById('bar-qr').textContent = b.qr ? `${b.qr.rig} / ${b.qr.cam_id}` : '--';
+      const modeTag = { code128: '128B', aruco: 'RS', qr: 'QR', both: '128B+QR' }[b.id_detected_mode] || '';
+      const mkrStr = b.aruco_markers != null ? ` (${b.aruco_markers}/31)` : '';
+      document.getElementById('bar-qr').textContent = b.qr
+        ? `[${modeTag}] ${b.qr.rig}/${b.qr.cam_id}${mkrStr}`
+        : `--${mkrStr}`;
       document.getElementById('bar-corners').textContent = `${b.corners} / ${targets.charuco_target_corners}`;
       const targetPx = Math.round(m.frame_width * targets.target_width_frac);
       document.getElementById('bar-target-px').textContent = `(target ~${targetPx} px)`;
@@ -903,6 +916,15 @@
       });
     });
 
+    document.getElementById('id-mode-select').addEventListener('change', async (ev) => {
+      targets.id_mode = ev.target.value;
+      await fetch('/api/calibrate/targets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_mode: targets.id_mode }),
+      });
+    });
+
     document.getElementById('btn-reset-peak').addEventListener('click', () => {
       focusPeak = 0;
       document.getElementById('focus-peak').textContent = '--';
@@ -941,6 +963,9 @@
       document.getElementById('target-width-val').textContent = `${pct}%`;
       updateGaugeTarget();
       syncFocusControls();
+      if (targets.id_mode) {
+        document.getElementById('id-mode-select').value = targets.id_mode;
+      }
 
       if (isMock) {
         document.getElementById('mock-panel').style.display = 'block';

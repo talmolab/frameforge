@@ -159,11 +159,12 @@ class CalibrationTargets:
     p50_min: float = 90.0
     p50_max: float = 160.0
     p95_max: float = 250.0
-    charuco_cols: int = 6
-    charuco_rows: int = 12
-    charuco_square_mm: float = 24.0
-    charuco_marker_mm: float = 18.75
-    charuco_target_corners: int = 55
+    charuco_cols: int = 7
+    charuco_rows: int = 9
+    charuco_square_mm: float = 18.0
+    charuco_marker_mm: float = 13.5
+    charuco_target_corners: int = 48
+    id_mode: str = "auto"  # "auto" | "code128" | "aruco" | "qr" | "both"
     # Objective zoom target: expected ChArUco board width as fraction of frame width
     target_width_frac: float = 0.42
     target_width_tol_frac: float = 0.04
@@ -188,6 +189,9 @@ class BoardMeasurement:
     zoom_status: str = "not_found"  # "ok" | "zoom_in" | "zoom_out" | "not_found"
     corner_points: list[list[float]] = field(default_factory=list)
     qr: dict[str, str] | None = None
+    id_detected_mode: str = "none"  # "none" | "code128" | "aruco" | "qr" | "both"
+    aruco_markers: int = 0
+    per_decoder: dict[str, dict[str, str] | None] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -433,31 +437,15 @@ def decode_embedded_aruco_id(gray: np.ndarray) -> dict[str, str] | None:
     return None
 
 
-def decode_board_qr(
+def _decode_qr_only(
     gray: np.ndarray,
     qr_detector: cv2.QRCodeDetector | None = None,
 ) -> dict[str, str] | None:
-    """Decode the board's rig/cam ID from Embedded ArUco IDs, Code 128B, or QR code."""
-    aruco_id = decode_embedded_aruco_id(gray)
-    if aruco_id is not None:
-        return aruco_id
-
-    c128 = decode_board_code128(gray)
-    if c128 is not None:
-        return c128
-
     detector = qr_detector or cv2.QRCodeDetector()
-
-    candidates = [gray]
-    # Stage 2: Unsharp mask to recover soft edges when focus is loose
     blurred = cv2.GaussianBlur(gray, (0, 0), 2.5)
     sharp = cv2.addWeighted(gray, 1.9, blurred, -0.9, 0)
-    candidates.append(sharp)
-    # Stage 3: Otsu threshold on sharpened image for low-contrast / uneven IR lighting
     _, otsu = cv2.threshold(sharp, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    candidates.append(otsu)
-
-    for img in candidates:
+    for img in (gray, sharp, otsu):
         try:
             text, _, _ = detector.detectAndDecode(img)
         except cv2.error:
@@ -469,18 +457,118 @@ def decode_board_qr(
     return None
 
 
+def _decode_code128_any(gray: np.ndarray) -> dict[str, str] | None:
+    res = decode_board_code128(gray)
+    if res is not None:
+        return res
+    return decode_board_code128(cv2.rotate(gray, cv2.ROTATE_90_CLOCKWISE))
+
+
+def decode_board_qr(
+    gray: np.ndarray,
+    qr_detector: cv2.QRCodeDetector | None = None,
+) -> dict[str, str] | None:
+    """Decode the board's rig/cam ID from Embedded ArUco IDs, Code 128B, or QR code."""
+    aruco_id = decode_embedded_aruco_id(gray)
+    if aruco_id is not None:
+        return aruco_id
+
+    c128 = _decode_code128_any(gray)
+    if c128 is not None:
+        return c128
+
+    return _decode_qr_only(gray, qr_detector)
+
+
 def _measure_charuco_raw(
     detector: cv2.aruco.CharucoDetector,
     gray: np.ndarray,
     targets: CalibrationTargets,
     qr_detector: cv2.QRCodeDetector | None = None,
 ) -> tuple[BoardMeasurement, np.ndarray | None, np.ndarray | None]:
-    """Detect the ChArUco board, optional ID code, and return measurement plus raw corners/ids."""
+    """Detect the ChArUco board, active ID mode(s), and return measurement plus raw corners/ids."""
     height, width = gray.shape[:2]
-    qr_info = decode_board_qr(gray, qr_detector)
-    charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
+    mode = targets.id_mode
+
+    # Detect DICT_4X4_1000 markers once (shared for GF(32) RS decoding & marker count)
+    aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_1000)
+    aruco_params = cv2.aruco.DetectorParameters()
+    aruco_params.adaptiveThreshWinSizeMin = 5
+    aruco_params.adaptiveThreshWinSizeMax = 35
+    aruco_params.adaptiveThreshWinSizeStep = 10
+    aruco_det = cv2.aruco.ArucoDetector(aruco_dict, aruco_params)
+    found_ids: set[int] = set()
+    blurred = cv2.GaussianBlur(gray, (0, 0), 3.0)
+    sharp = cv2.addWeighted(gray, 2.2, blurred, -1.2, 0)
+    for img in (gray, sharp):
+        _, ids, _ = aruco_det.detectMarkers(img)
+        if ids is not None and len(ids) > 0:
+            found_ids.update(int(i) for i in ids.flatten())
+            if len(found_ids) >= 6:
+                break
+
+    res_aruco = decode_gf32_aruco_ids(found_ids) if mode in ("auto", "aruco") else None
+    res_c128 = _decode_code128_any(gray) if mode in ("auto", "code128", "both") else None
+    res_qr = _decode_qr_only(gray, qr_detector) if mode in ("auto", "qr", "both") else None
+
+    detected_mode = "none"
+    qr_info = None
+    if mode == "both":
+        if res_c128 and res_qr:
+            detected_mode, qr_info = "both", res_c128
+        elif res_c128:
+            detected_mode, qr_info = "code128", res_c128
+        elif res_qr:
+            detected_mode, qr_info = "qr", res_qr
+    elif mode == "aruco" and res_aruco:
+        detected_mode, qr_info = "aruco", res_aruco
+    elif mode == "code128" and res_c128:
+        detected_mode, qr_info = "code128", res_c128
+    elif mode == "qr" and res_qr:
+        detected_mode, qr_info = "qr", res_qr
+    elif mode == "auto":
+        if res_c128 and res_qr:
+            detected_mode, qr_info = "both", res_c128
+        elif res_aruco:
+            detected_mode, qr_info = "aruco", res_aruco
+        elif res_c128:
+            detected_mode, qr_info = "code128", res_c128
+        elif res_qr:
+            detected_mode, qr_info = "qr", res_qr
+
+    per_decoder = {"code128": res_c128, "aruco": res_aruco, "qr": res_qr}
+
+    # If a 2-of-31 GF(32) RS board was decoded, match its custom marker IDs for all 48 corners
+    active_detector = detector
+    if res_aruco is not None:
+        rig_num = int(res_aruco["rig"].replace("rig", ""))
+        cam_num = int(res_aruco["cam_id"].replace("cam_", ""))
+        num_markers = (targets.charuco_cols * targets.charuco_rows) // 2
+        rs_ids = np.array(encode_gf32_aruco_ids(rig_num, cam_num, num_markers), dtype=np.int32)
+        rs_board = cv2.aruco.CharucoBoard(
+            [targets.charuco_cols, targets.charuco_rows],
+            20.0,
+            15.0,
+            aruco_dict,
+            rs_ids,
+        )
+        active_detector = cv2.aruco.CharucoDetector(rs_board, detectorParams=aruco_params)
+
+    charuco_corners, charuco_ids, _, _ = active_detector.detectBoard(gray)
     if charuco_corners is None or len(charuco_corners) == 0:
-        return BoardMeasurement(detected=False, corners=0, zoom_status="not_found", qr=qr_info), None, None
+        return (
+            BoardMeasurement(
+                detected=False,
+                corners=0,
+                zoom_status="not_found",
+                qr=qr_info,
+                id_detected_mode=detected_mode,
+                aruco_markers=len(found_ids),
+                per_decoder=per_decoder,
+            ),
+            None,
+            None,
+        )
 
     pts = charuco_corners.reshape(-1, 2)
     num_corners = int(len(pts))
@@ -521,6 +609,9 @@ def _measure_charuco_raw(
         zoom_status=zoom_status,
         corner_points=[[round(float(p[0]), 1), round(float(p[1]), 1)] for p in pts],
         qr=qr_info,
+        id_detected_mode=detected_mode,
+        aruco_markers=len(found_ids),
+        per_decoder=per_decoder,
     )
     return board, charuco_corners, charuco_ids
 
