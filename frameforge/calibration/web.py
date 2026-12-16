@@ -352,7 +352,14 @@ def run_web_ui(
         cameras_path=target_cameras_path,
     )
     host = "127.0.0.1" if mock else (uplink_ip() or socket.gethostname())
-    print(f"FrameForge setup UI listening — open http://{host}:{port}{initial_path}")
+    url = f"http://{host}:{port}{initial_path}"
+    print(f"FrameForge setup UI listening — open {url}")
+    try:
+        from .term_qr import render_terminal_qr
+
+        print(render_terminal_qr(url))
+    except Exception:
+        pass
     print("Press Ctrl-C (or click Finish Setup in the browser) to stop.")
     try:
         server.serve_forever()

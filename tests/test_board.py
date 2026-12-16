@@ -111,3 +111,26 @@ def test_embedded_aruco_id_2_of_31_and_heavy_blur():
     assert decoded == {"rig": "rig42", "cam_id": "cam_06", "raw": "ARUCO|rig42|cam_06"}
 
 
+def test_terminal_qr_is_scannable_by_opencv():
+    from frameforge.calibration.term_qr import encode_qr_matrix, render_terminal_qr
+
+    url = "http://10.1.37.162:8081/setup"
+    mat = encode_qr_matrix(url)
+    n = len(mat)
+    scale = 10
+    pad = 40
+    img = np.full((n * scale + 2 * pad, n * scale + 2 * pad), 255, dtype=np.uint8)
+    for r, row in enumerate(mat):
+        for c, val in enumerate(row):
+            if val:
+                y0, x0 = pad + r * scale, pad + c * scale
+                img[y0:y0 + scale, x0:x0 + scale] = 0
+
+    text, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+    assert text == url
+
+    rendered = render_terminal_qr(url, ansi=False)
+    assert len(rendered.splitlines()) == (n + 4 + 1) // 2
+
+
+
