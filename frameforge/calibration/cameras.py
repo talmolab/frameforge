@@ -403,6 +403,14 @@ class CameraStream:
                 self._stop.wait(remaining)
 
 
+def _load_acq_cfg() -> AcqCfg:
+    """Load acquisition settings without failing when cameras.yaml is empty (fresh rack setup)."""
+    try:
+        return load_config().acq
+    except Exception:
+        return AcqCfg()
+
+
 class CameraSession:
     """Coordinates discovery, safe IP assignment, matching grid streams, and calibration."""
 
@@ -452,8 +460,7 @@ class CameraSession:
             else:
                 from pypylon import pylon
 
-                config = load_config()
-                subnet = config.acq.gige_subnet
+                subnet = _load_acq_cfg().gige_subnet
                 raw_cams = []
                 for dev in pylon.TlFactory.GetInstance().EnumerateDevices():
                     raw_cams.append((
@@ -494,7 +501,7 @@ class CameraSession:
         """Update in-memory cam_id assignments and recompute recording IPs."""
         with self._lock:
             serial_to_id = {s: cid for cid, s in mapping.items()}
-            subnet = "192.168.10" if self.mock else load_config().acq.gige_subnet
+            subnet = "192.168.10" if self.mock else _load_acq_cfg().gige_subnet
             planned_ips = plan_camera_ips(list(self._cameras.keys()), mapping, subnet=subnet)
             for serial, rec in self._cameras.items():
                 rec.cam_id = serial_to_id.get(serial)
@@ -601,8 +608,7 @@ class CameraSession:
     def _make_source(self, rec: CameraRecord, *, fps: float):
         if self.mock:
             return self._mock_sources[rec.serial]
-        config = load_config()
-        acq: AcqCfg = config.acq
+        acq: AcqCfg = _load_acq_cfg()
         cam_cfg = CameraCfg(id=rec.cam_id or f"setup_{rec.serial}", options={"serial": rec.serial})
         return make_source(
             cam_cfg,
