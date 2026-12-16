@@ -173,8 +173,14 @@ def encode_qr_matrix(text: str) -> list[list[int]]:
     return grid
 
 
-def render_terminal_qr(text: str, *, quiet: int = 2, ansi: bool = True) -> str:
-    """Render a scannable compact Unicode half-block QR code for dark or light terminals."""
+def render_terminal_qr(text: str, *, quiet: int = 2, ansi: bool = True, half_blocks: bool = False) -> str:
+    """Render a scannable QR code for baremetal Linux consoles (tty1) and SSH terminals.
+
+    By default uses pure ASCII spaces with standard 8-color ANSI backgrounds
+    (black=40, white=47) so it works on limited VGA/framebuffer charsets with
+    zero Unicode glyph dependencies. Pass ``half_blocks=True`` for compact
+    Unicode half-block output on full UTF-8 terminals.
+    """
     mat = encode_qr_matrix(text)
     n = len(mat)
     w = n + 2 * quiet
@@ -182,6 +188,26 @@ def render_terminal_qr(text: str, *, quiet: int = 2, ansi: bool = True) -> str:
     for row in mat:
         padded.append([0] * quiet + row + [0] * quiet)
     padded.extend([[0] * w for _ in range(quiet)])
+
+    if not half_blocks:
+        black = "\033[40m  " if ansi else "##"
+        white = "\033[47m  " if ansi else "  "
+        reset = "\033[0m" if ansi else ""
+        lines = []
+        for row in padded:
+            parts: list[str] = []
+            prev = None
+            for cell in row:
+                if ansi:
+                    if cell != prev:
+                        parts.append("\033[40m" if cell else "\033[47m")
+                        prev = cell
+                    parts.append("  ")
+                else:
+                    parts.append(black if cell else white)
+            lines.append("".join(parts) + reset)
+        return "\n".join(lines)
+
     if len(padded) % 2 == 1:
         padded.append([0] * w)
 

@@ -129,8 +129,14 @@ def test_terminal_qr_is_scannable_by_opencv():
     text, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
     assert text == url
 
-    rendered = render_terminal_qr(url, ansi=False)
-    assert len(rendered.splitlines()) == (n + 4 + 1) // 2
+    rendered = render_terminal_qr(url, ansi=True)
+    # Default uses pure ASCII spaces + ANSI 40/47 backgrounds (no Unicode glyphs, safe on tty1)
+    assert len(rendered.splitlines()) == n + 4
+    assert "\033[40m" in rendered and "\033[47m" in rendered
+    assert "\u2580" not in rendered and "\u2588" not in rendered
+
+    half = render_terminal_qr(url, ansi=False, half_blocks=True)
+    assert len(half.splitlines()) == (n + 4 + 1) // 2
 
 
 

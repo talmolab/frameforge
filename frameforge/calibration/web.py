@@ -13,9 +13,13 @@ import json
 import logging
 import os
 import re
+import select
 import socket
+import sys
+import termios
 import threading
 import time
+import tty
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -322,6 +326,9 @@ class CalibrationHandler(BaseHTTPRequestHandler):
             logger.debug("%s %s", self.address_string(), format % args)
 
 
+CLI_FALLBACK = "__CLI_FALLBACK__"
+
+
 def run_web_ui(
     *,
     initial_path: str = "/setup",
@@ -329,8 +336,9 @@ def run_web_ui(
     bind: str = "0.0.0.0",
     mock: bool = False,
     cameras_path: str | None = None,
-) -> dict[str, str] | None:
-    """Start the local matching/calibration web UI and block until shutdown or Ctrl-C."""
+    allow_cli_fallback: bool = False,
+) -> dict[str, str] | str | None:
+    """Start the local matching/calibration web UI and block until shutdown, 'x', or Ctrl-C."""
     session = CameraSession(mock=mock)
     conflict = session.check_service_conflict()
     if conflict:
@@ -360,12 +368,54 @@ def run_web_ui(
         print(render_terminal_qr(url))
     except Exception:
         pass
-    print("Press Ctrl-C (or click Finish Setup in the browser) to stop.")
+
+    fallback_triggered = threading.Event()
+    stop_key_watch = threading.Event()
+    old_tty_attrs = None
+    key_thread: threading.Thread | None = None
+
+    if allow_cli_fallback and sys.stdin.isatty():
+        print("Press 'x' for traditional CLI mode, or Ctrl-C (or Finish Setup in browser) to stop.")
+        fd = sys.stdin.fileno()
+        try:
+            old_tty_attrs = termios.tcgetattr(fd)
+            tty.setcbreak(fd)
+
+            def _watch_keys() -> None:
+                while not stop_key_watch.is_set():
+                    ready, _, _ = select.select([fd], [], [], 0.2)
+                    if not ready:
+                        continue
+                    ch = os.read(fd, 1).decode(errors="ignore").lower()
+                    if ch in ("x", "c"):
+                        fallback_triggered.set()
+                        server.shutdown()
+                        return
+
+            key_thread = threading.Thread(target=_watch_keys, daemon=True)
+            key_thread.start()
+        except Exception:
+            old_tty_attrs = None
+    else:
+        print("Press Ctrl-C (or click Finish Setup in the browser) to stop.")
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print()
     finally:
+        stop_key_watch.set()
+        if key_thread is not None:
+            key_thread.join(timeout=1.0)
+        if old_tty_attrs is not None:
+            try:
+                termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_tty_attrs)
+            except Exception:
+                pass
         server.server_close()
         session.close()
+
+    if fallback_triggered.is_set():
+        print("\nSwitching to traditional CLI setup...")
+        return CLI_FALLBACK
     return server.saved_mapping

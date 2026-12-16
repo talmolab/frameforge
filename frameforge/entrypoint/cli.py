@@ -103,19 +103,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "setup":
         if args.mode == "rack" and not args.cli and not args.yes:
             try:
-                from ..calibration.web import run_web_ui
+                from ..calibration.web import CLI_FALLBACK, run_web_ui
             except ImportError as err:
                 print(f"web UI unavailable ({err}); falling back to CLI prompt", file=sys.stderr)
                 outcome = node.setup(mode=args.mode, yes=args.yes)
             else:
                 try:
-                    saved = run_web_ui(initial_path="/setup", port=args.port, mock=args.mock)
+                    saved = run_web_ui(
+                        initial_path="/setup",
+                        port=args.port,
+                        mock=args.mock,
+                        allow_cli_fallback=True,
+                    )
                 except RuntimeError as err:
                     print(f"error: {err}", file=sys.stderr)
                     return 1
-                if saved:
-                    print(f"saved {len(saved)} camera(s); apply with `ff start` or `ff restart`")
-                return 0
+                if saved == CLI_FALLBACK:
+                    outcome = node.setup(mode=args.mode, yes=args.yes)
+                else:
+                    if saved:
+                        print(f"saved {len(saved)} camera(s); apply with `ff start` or `ff restart`")
+                    return 0
         else:
             outcome = node.setup(mode=args.mode, yes=args.yes)
     else:
